@@ -1,0 +1,21 @@
+name: Sync Fork with Upstream
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Sync upstream
+        run: |
+          git clone --depth 1 --branch master https://github.com/danbooru/danbooru.git upstream
+          cd upstream
+
+          git push https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git master:master
