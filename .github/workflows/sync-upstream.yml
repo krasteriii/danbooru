@@ -2,7 +2,7 @@ name: Sync Fork with Upstream
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "0 * * * *"   # de hora em hora
   workflow_dispatch:
 
 permissions:
@@ -11,11 +11,8 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Sync upstream
-        run: |
-          git clone --depth 1 --branch master https://github.com/danbooru/danbooru.git upstream
-          cd upstream
-
-          git push https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git master:master
+      - name: Sincronizar master com o upstream
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: gh repo sync ${{ github.repository }} --branch master
