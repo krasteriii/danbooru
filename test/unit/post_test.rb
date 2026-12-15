@@ -520,7 +520,7 @@ class PostTest < ActiveSupport::TestCase
         end
 
         should "1234 update the category cache of the tag" do
-          assert_equal(Tag.categories.copyright, Cache.get("tag-category:#{Cache.hash("abc")}"))
+          assert_equal(Tag.categories.copyright, Cache.read("tag-category:#{Cache.hash("abc")}"))
         end
 
         should "update the tag counts of the posts" do
@@ -978,6 +978,13 @@ class PostTest < ActiveSupport::TestCase
           should "add the post to the pool by name" do
             @pool = create(:pool, name: "abc")
             @post.update(tag_string: "aaa pool:abc")
+
+            assert_equal([@post.id], @pool.reload.post_ids)
+          end
+
+          should "not treat * in the pool name as a wildcard" do
+            @pool = create(:pool, name: "abc", post_ids: [@post.id])
+            @post.update(tag_string: "aaa pool:ab* -pool:ab*")
 
             assert_equal([@post.id], @pool.reload.post_ids)
           end

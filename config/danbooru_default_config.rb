@@ -191,7 +191,7 @@ module Danbooru
     def log_level
       if ENV["RAILS_LOG_LEVEL"].present?
         ENV["RAILS_LOG_LEVEL"]
-      elsif debug_mode
+      elsif Danbooru.config.debug_mode.to_s.match?(/\A(true|t|yes|y|on|1)\z/i) # String#truthy? isn't loaded yet
         :debug
       elsif !Rails.env.local?
         :error
@@ -204,10 +204,6 @@ module Danbooru
 
     def source_code_url
       "https://github.com/danbooru/danbooru"
-    end
-
-    def issues_url
-      "#{source_code_url}/issues"
     end
 
     # The maximum number of threads to use for certain operations, such as generating thumbnails or processing bulk
@@ -245,11 +241,6 @@ module Danbooru
 
     # An array of regexes containing disallowed usernames.
     def user_name_blacklist
-      []
-    end
-
-    # An array of regexes containing disallowed words in comments and forum posts.
-    def comment_blacklist
       []
     end
 
@@ -897,19 +888,6 @@ module Danbooru
     # required to enable saved searches.
     def redis_url
       # "redis://localhost:6379"
-    end
-
-    # True if the Winter Sale is active.
-    def is_promotion?
-      false
-    end
-
-    # The end date of the Winter Sale.
-    def winter_sale_end_date
-    end
-
-    # The forum topic linked to in the Winter Sale notice.
-    def winter_sale_forum_topic_id
     end
 
     # A list of emojis supported in DText.

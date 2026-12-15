@@ -35,7 +35,7 @@ class Source::Extractor::URLShortener < Source::Extractor
   end
 
   memoize def redirect_url
-    https_url = Addressable::URI.join("https://#{host}", path)
+    https_url = "https://#{host}#{path}"
 
     case [domain, *path_segments]
 
@@ -54,7 +54,7 @@ class Source::Extractor::URLShortener < Source::Extractor
     # curl -I https://hoyo.link/80GCFBAL?q=25tufAgwB8N
     in "hoyo.link", id
       if params[:q].present?
-        url = http.redirect_url("https://bbs-api-os.hoyolab.com/community/misc/api/transit?q=#{params[:q]}", method: "GET")
+        url = http.redirect_url("https://bbs-api-os.hoyolab.com/community/misc/api/transit", method: "GET", params: { q: params[:q] })
         url&.params&.dig(:url) || url&.to_s
       else
         url = http.redirect_url(https_url, method: "GET")&.to_s

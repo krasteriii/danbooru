@@ -1,4 +1,5 @@
 require "test_helper"
+require "vips"
 
 class MediaFileJpgTest < ActiveSupport::TestCase
   context "Opening a file with a block" do
@@ -141,9 +142,33 @@ class MediaFileJpgTest < ActiveSupport::TestCase
         "test/files/jpg/test-rotation-90cw.jpg" => "7bc62a583c0eb07de4fb7fa0dc9e0851",
         "test/files/jpg/test-rotation-orientation-5.jpg" => "bda216e73a78c103a15e77efd0ce1283",
         "test/files/jpg/test-rotation-orientation-7.jpg" => "86adb457b1bbfa88bcb0d254c7035547",
+        "test/files/jpg/test-truncated.jpg" => "5c240bf6658a7aa91a778fb89af4afa8",
         "test/files/jpg/test-weird-profile.jpg" => "0365fdfe0e905167c14c67e2bbdf8110",
         "test/files/jpg/test.jpg" => "01cb481ec7730b7cfced57ffa5abd196",
       )
+    end
+  end
+
+  context "Generated JPEGs" do
+    should "have the right pixel hashes" do
+      assert_generated_pixel_hash("e13633b2f2930898c5b42b4d0aaf3e63", "jpg", "grey")
+      assert_generated_pixel_hash("db893a859fc9af35d782a55f8dd634dd", "jpg", "rgb", subsample_mode: :off)
+      assert_generated_pixel_hash("d4b477e918751295262f30fbfb03ba6f", "jpg", "rgb", restart_interval: 16)
+      assert_generated_pixel_hash("aaccbaee48d0fe7e58f897fdace74930", "jpg", "cmyk")
+
+      # Big images test that the whole image is hashed, and that libvips can hold progressive and rotated images in memory.
+      assert_generated_pixel_hash("7f543822e78bd316e04fdc44ce64624c", "jpg", "rgb", size: [6000, 4000])
+      assert_generated_pixel_hash("7f543822e78bd316e04fdc44ce64624c", "jpg", "rgb", size: [6000, 4000], interlace: true)
+      assert_generated_pixel_hash("2baea32cf87e59c28536a60e933df643", "jpg", "rotated", size: [6000, 4000])
+
+      # Progressive JPEGs only differ from baseline ones in how the coefficients are read, so they're only tested with RGB.
+      # assert_generated_pixel_hash("e13633b2f2930898c5b42b4d0aaf3e63", "jpg", "grey", interlace: true)
+      # assert_generated_pixel_hash("db893a859fc9af35d782a55f8dd634dd", "jpg", "rgb", subsample_mode: :off, interlace: true)
+      # assert_generated_pixel_hash("d4b477e918751295262f30fbfb03ba6f", "jpg", "rgb", restart_interval: 16, interlace: true)
+      # assert_generated_pixel_hash("aaccbaee48d0fe7e58f897fdace74930", "jpg", "cmyk", interlace: true)
+
+      # Progressive JPEGs always have optimized Huffman tables.
+      # assert_generated_pixel_hash("d4b477e918751295262f30fbfb03ba6f", "jpg", "rgb", optimize_coding: true)
     end
   end
 
@@ -169,6 +194,7 @@ class MediaFileJpgTest < ActiveSupport::TestCase
         "test/files/jpg/test-rotation-90cw.jpg" => [96, 128, "fe2e9d2d7c58125ed356132eadf0f3d6"],
         "test/files/jpg/test-rotation-orientation-5.jpg" => [48, 64, "ff455ff5cc275632d534f8170e994caa"],
         "test/files/jpg/test-rotation-orientation-7.jpg" => [48, 64, "695ecbda94dde352f6553986c9edb0b2"],
+        "test/files/jpg/test-truncated.jpg" => [150, 150, "e63751e83e23abae02cdc9b59f9fc928"],
         "test/files/jpg/test-weird-profile.jpg" => [120, 150, "2c0eafeeff5ea5de5c7547792281f617"],
         "test/files/jpg/test.jpg" => [150, 101, "636a121d505d30531452e6985e8f5b7c"],
       )
@@ -196,6 +222,7 @@ class MediaFileJpgTest < ActiveSupport::TestCase
         "test/files/jpg/test-rotation-90cw.jpg" => [96, 128, "618779b9049fa214e1a314703a573072"],
         "test/files/jpg/test-rotation-orientation-5.jpg" => [48, 64, "8fb0a1726f18cb064732e19ffab01dd8"],
         "test/files/jpg/test-rotation-orientation-7.jpg" => [48, 64, "829dc03fbd5942b5c1462d4f37418aa7"],
+        "test/files/jpg/test-truncated.jpg" => [512, 512, "23e8b1dc1ed55319a805e7b69a31ce40"],
         "test/files/jpg/test-weird-profile.jpg" => [154, 192, "45c37b591a77af3acbdb095d0a41dade"],
         "test/files/jpg/test.jpg" => [500, 335, "364cad01b8d92ff338f72bfe1e966ab3"],
       )
@@ -376,6 +403,36 @@ class MediaFileJpgTest < ActiveSupport::TestCase
         "Adobe:APP14Flags0" => "(none)",
         "Adobe:APP14Flags1" => "(none)",
         "Adobe:ColorTransform" => "YCCK",
+      }, file.metadata.to_h)
+    end
+  end
+
+  context "a JPEG that's cut off partway through its pixels" do
+    should "be parsed correctly" do
+      # libvips fails after it's written part of the pixels for `pixel_hash`.
+      file = MediaFile.open("test/files/jpg/test-truncated.jpg")
+
+      assert_equal(512, file.width)
+      assert_equal(512, file.height)
+      assert_equal(3104, file.file_size)
+      assert_equal(:jpg, file.file_ext)
+      assert_equal("image/jpeg", file.mime_type)
+      assert_equal("5c240bf6658a7aa91a778fb89af4afa8", file.md5)
+      assert_equal("5c240bf6658a7aa91a778fb89af4afa8", file.pixel_hash)
+      assert_equal(true, file.is_corrupt?)
+      assert_equal(true, file.is_supported?)
+      assert_equal(false, file.is_animated?)
+      assert_nil(file.duration)
+      assert_nil(file.frame_count)
+      assert_nil(file.frame_rate)
+      assert_equal({
+        "File:FileType" => "JPEG",
+        "File:ImageWidth" => 512,
+        "File:ImageHeight" => 512,
+        "File:EncodingProcess" => "Baseline DCT, Huffman coding",
+        "File:BitsPerSample" => 8,
+        "File:ColorComponents" => 1,
+        "Vips:Error" => "libvips error",
       }, file.metadata.to_h)
     end
   end
@@ -1305,6 +1362,155 @@ class MediaFileJpgTest < ActiveSupport::TestCase
     should "be the size of the decoded image for rotated JPEGs" do
       file = MediaFile.open("test/files/jpg/test-rotation-90cw.jpg")
       assert_equal(file.width * file.height * 3, file.in_memory_size)
+    end
+  end
+
+  context "a JPEG with other data after the end marker" do
+    should "have the same pixel hash as without it" do
+      with_media_file(File.binread("test/files/jpg/test.jpg") + File.binread("test/files/archive/directory.zip")) do |file|
+        assert_equal(500, file.width)
+        assert_equal(335, file.height)
+        assert_equal(28_584, file.file_size)
+        assert_equal(:jpg, file.file_ext)
+        assert_equal("image/jpeg", file.mime_type)
+        assert_equal("dea869b6900ca94fc39eac7dd55b165e", file.md5)
+        assert_equal("01cb481ec7730b7cfced57ffa5abd196", file.pixel_hash)
+        assert_equal(false, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_nil(file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "JPEG",
+          "File:ExifByteOrder" => "Little-endian (Intel, II)",
+          "File:ImageWidth" => 500,
+          "File:ImageHeight" => 335,
+          "File:EncodingProcess" => "Baseline DCT, Huffman coding",
+          "File:BitsPerSample" => 8,
+          "File:ColorComponents" => 3,
+          "File:YCbCrSubSampling" => "YCbCr4:2:0 (2 2)",
+          "JFIF:JFIFVersion" => 1.01,
+          "JFIF:ResolutionUnit" => "inches",
+          "JFIF:XResolution" => 72,
+          "JFIF:YResolution" => 72,
+          "IFD0:ImageDescription" => "SONY DSC                    ",
+          "IFD0:Make" => "SONY",
+          "IFD0:Model" => "DSLR-A100",
+          "IFD0:Orientation" => "Horizontal (normal)",
+          "IFD0:XResolution" => 72,
+          "IFD0:YResolution" => 72,
+          "IFD0:ResolutionUnit" => "inches",
+          "IFD0:Software" => "GIMP 2.4.2",
+          "IFD0:ModifyDate" => "2008:01:30 21:03:30",
+          "IFD0:YCbCrPositioning" => "Co-sited",
+          "IFD0:CustomRendered" => "Normal",
+          "IFD0:ExposureMode" => "Auto",
+          "IFD0:WhiteBalance" => "Manual",
+          "IFD0:SceneCaptureType" => "Standard",
+          "IFD0:Contrast" => "Normal",
+          "IFD0:Saturation" => "Normal",
+          "IFD0:Sharpness" => "Normal",
+          "ExifIFD:ExposureTime" => "1/320",
+          "ExifIFD:FNumber" => 5.6,
+          "ExifIFD:ExposureProgram" => "Shutter speed priority AE",
+          "ExifIFD:ISO" => 100,
+          "ExifIFD:ExifVersion" => "0221",
+          "ExifIFD:DateTimeOriginal" => "2007:07:15 16:08:55",
+          "ExifIFD:CreateDate" => "2007:07:15 16:08:55",
+          "ExifIFD:ComponentsConfiguration" => "Y, Cb, Cr, -",
+          "ExifIFD:CompressedBitsPerPixel" => 8,
+          "ExifIFD:ExposureCompensation" => 0,
+          "ExifIFD:MaxApertureValue" => 5.6,
+          "ExifIFD:MeteringMode" => "Multi-segment",
+          "ExifIFD:LightSource" => "Unknown",
+          "ExifIFD:Flash" => "Off, Did not fire",
+          "ExifIFD:FocalLength" => "300.0 mm",
+          "ExifIFD:FlashpixVersion" => "0100",
+          "ExifIFD:ColorSpace" => "sRGB",
+          "ExifIFD:ExifImageWidth" => 3872,
+          "ExifIFD:ExifImageHeight" => 2592,
+          "IFD1:Compression" => "JPEG (old-style)",
+          "IFD1:XResolution" => 72,
+          "IFD1:YResolution" => 72,
+          "IFD1:ResolutionUnit" => "inches",
+          "IFD1:ThumbnailOffset" => 780,
+          "IFD1:ThumbnailLength" => 3496,
+          "ICC-header:ProfileCMMType" => "Linotronic",
+          "ICC-header:ProfileVersion" => "2.1.0",
+          "ICC-header:ProfileClass" => "Display Device Profile",
+          "ICC-header:ColorSpaceData" => "RGB ",
+          "ICC-header:ProfileConnectionSpace" => "XYZ ",
+          "ICC-header:ProfileDateTime" => "1998:02:09 06:49:00",
+          "ICC-header:ProfileFileSignature" => "acsp",
+          "ICC-header:PrimaryPlatform" => "Microsoft Corporation",
+          "ICC-header:CMMFlags" => "Not Embedded, Independent",
+          "ICC-header:DeviceManufacturer" => "Hewlett-Packard",
+          "ICC-header:DeviceModel" => "sRGB",
+          "ICC-header:DeviceAttributes" => "Reflective, Glossy, Positive, Color",
+          "ICC-header:RenderingIntent" => "Perceptual",
+          "ICC-header:ConnectionSpaceIlluminant" => "0.9642 1 0.82491",
+          "ICC-header:ProfileCreator" => "Hewlett-Packard",
+          "ICC-header:ProfileID" => 0,
+          "ICC_Profile:ProfileCopyright" => "Copyright (c) 1998 Hewlett-Packard Company",
+          "ICC_Profile:ProfileDescription" => "sRGB IEC61966-2.1",
+          "ICC_Profile:MediaWhitePoint" => "0.95045 1 1.08905",
+          "ICC_Profile:MediaBlackPoint" => "0 0 0",
+          "ICC_Profile:RedMatrixColumn" => "0.43607 0.22249 0.01392",
+          "ICC_Profile:GreenMatrixColumn" => "0.38515 0.71687 0.09708",
+          "ICC_Profile:BlueMatrixColumn" => "0.14307 0.06061 0.7141",
+          "ICC_Profile:DeviceMfgDesc" => "IEC http://www.iec.ch",
+          "ICC_Profile:DeviceModelDesc" => "IEC 61966-2.1 Default RGB colour space - sRGB",
+          "ICC_Profile:ViewingCondDesc" => "Reference Viewing Condition in IEC61966-2.1",
+          "ICC_Profile:Luminance" => "76.03647 80 87.12462",
+          "ICC_Profile:Technology" => "Cathode Ray Tube Display",
+          "ICC-view:ViewingCondIlluminant" => "19.6445 20.3718 16.8089",
+          "ICC-view:ViewingCondSurround" => "3.92889 4.07439 3.36179",
+          "ICC-view:ViewingCondIlluminantType" => "D50",
+          "ICC-meas:MeasurementObserver" => "CIE 1931",
+          "ICC-meas:MeasurementBacking" => "0 0 0",
+          "ICC-meas:MeasurementGeometry" => "Unknown",
+          "ICC-meas:MeasurementFlare" => "0.999%",
+          "ICC-meas:MeasurementIlluminant" => "D65",
+          "Composite:Aperture" => 5.6,
+          "Composite:ShutterSpeed" => "1/320",
+          "Composite:FocalLength35efl" => "300.0 mm",
+          "Composite:LightValue" => 13.3,
+        }, file.metadata.to_h)
+      end
+    end
+  end
+
+  context "a JPEG whose header claims a size bigger than the upload limits" do
+    should "not be decoded" do
+      jpg = generated_test_image("rgb", 16, 16).jpegsave_buffer(strip: true)
+      jpg[jpg.index("\xFF\xC0".b) + 5, 4] = [60_000, 60_000].pack("nn")
+
+      with_media_file(jpg) do |file|
+        assert_equal(60_000, file.width)
+        assert_equal(60_000, file.height)
+        assert_equal(:jpg, file.file_ext)
+        assert_equal("image/jpeg", file.mime_type)
+        assert_equal(file.md5, file.pixel_hash)
+        assert_equal(false, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_nil(file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "JPEG",
+          "File:ImageWidth" => 60_000,
+          "File:ImageHeight" => 60_000,
+          "File:EncodingProcess" => "Baseline DCT, Huffman coding",
+          "File:BitsPerSample" => 8,
+          "File:ColorComponents" => 3,
+          "File:YCbCrSubSampling" => "YCbCr4:2:0 (2 2)",
+        }, file.metadata.to_h)
+
+        error = assert_raises(MediaAsset::Error) { MediaAsset.validate_media_file!(file, create(:user)) }
+        assert_match(/\AImage resolution is too large/, error.message)
+      end
     end
   end
 end

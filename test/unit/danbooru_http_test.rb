@@ -381,6 +381,11 @@ class DanbooruHttpTest < ActiveSupport::TestCase
 
         assert_nil(Danbooru::Http.redirect_url("https://google.dne"))
       end
+
+      should "escape URL params" do
+        url = Danbooru::Http.redirect_url(httpbin_url("redirect-to"), method: "GET", params: { url: "https://example.com/?a=1&b=2" })
+        assert_equal("https://example.com/?a=1&b=2", url.to_s)
+      end
     end
 
     context "cache feature" do
@@ -415,7 +420,7 @@ class DanbooruHttpTest < ActiveSupport::TestCase
         response = Danbooru::Http.cache(1.hour, key: "timeout-test").get(httpbin_url("uuid"))
 
         assert_equal(597, response.status)
-        assert_nil(Cache.get("http:timeout-test"))
+        assert_nil(Cache.read("http:timeout-test"))
       end
 
       should "not cache 4xx responses" do
@@ -486,7 +491,7 @@ class DanbooruHttpTest < ActiveSupport::TestCase
           response = Danbooru::Http.max_size(1_000).cache(1.hour, key: "too-large-test").get(url)
 
           assert_equal(595, response.status)
-          assert_nil(Cache.get("http:too-large-test"))
+          assert_nil(Cache.read("http:too-large-test"))
         end
       end
 

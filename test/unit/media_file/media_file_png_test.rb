@@ -1,4 +1,5 @@
 require "test_helper"
+require "vips"
 
 class MediaFilePngTest < ActiveSupport::TestCase
   context "Pixel hashes" do
@@ -12,6 +13,7 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-16bit-p3-profile.png" => "64c0e8538389564d1e8d4e33035287bc",
         "test/files/png/test-16bit.png" => "bc2582992afba42caec33539188f6dc2",
         "test/files/png/test-1x30000.png" => "9137af0d734ea40a81192c45d9fb083c",
+        "test/files/png/test-6000x4000.png" => "9b5c168fd91cb44effa9613d62883748",
         "test/files/png/test-corrupt.png" => "45be9407698ec596ae981ce82488deb1",
         # XXX: the gAMA chunk is ignored. See the #2870 test below.
         "test/files/png/test-gamma-1.8.png" => :known_bug,
@@ -22,9 +24,11 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-interlaced.png" => "ee7c665158dd66584c9dadf1ca910f00",
         "test/files/png/test-offset-canvas.png" => "350c787e77c3bd294632076d238cf926",
         "test/files/png/test-p3-profile.png" => "e14ba019e86b2f8244af7c3841ded411",
+        "test/files/png/test-palette-4bit.png" => "43b475b29e9c48dc102c03ac1217b6e7",
         "test/files/png/test-rotation-bad-chunk.png" => "723bce01fcc6b8444ae362467e8628af",
         "test/files/png/test-rotation-good-chunk.png" => "74a09fe28c95001f3ddd251a9fbb5d3a",
         "test/files/png/test-smpte-st-2084-profile.png" => "2414f820b2ec4d91867c10e1a59d493b",
+        "test/files/png/test-truncated.png" => "5e8724d331693a2e6508666c0bcc6e1b",
         "test/files/png/test-wide-gamut-profile.png" => "9705fa306571074dc89fdd96d9814435",
         "test/files/png/test.png" => "d351db38efb2697d355cf89853099539",
       )
@@ -43,6 +47,7 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-16bit.png" => [64, 48, "77b05ac6735d03d91cba881ef9650111"],
         # XXX: no preview because the width rounds down to 0. See the #7118 test below.
         "test/files/png/test-1x30000.png" => :known_bug,
+        "test/files/png/test-6000x4000.png" => [150, 100, "3f2de228a99bd5652dcedfa32a1bb09c"],
         "test/files/png/test-corrupt.png" => nil,
         # XXX: the gAMA chunk is ignored. See the #2870 test below.
         "test/files/png/test-gamma-1.8.png" => :known_bug,
@@ -53,8 +58,10 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-interlaced.png" => [64, 32, "ee7c665158dd66584c9dadf1ca910f00"],
         "test/files/png/test-offset-canvas.png" => [64, 48, "77b05ac6735d03d91cba881ef9650111"],
         "test/files/png/test-p3-profile.png" => [64, 48, "1f37432e8aaabfe2d706298e676e4001"],
+        "test/files/png/test-palette-4bit.png" => [64, 85, "629a439a9117f70ae66bfc956ed70004"],
         "test/files/png/test-rotation-bad-chunk.png" => [128, 96, "f0c3b707b69c92c5f27bf0b4f8100aad"],
         "test/files/png/test-rotation-good-chunk.png" => [64, 128, "8aea457981c3bac825b50cf64b787398"],
+        "test/files/png/test-truncated.png" => [150, 150, "35613c2e95624be33073b0afda16e252"],
         "test/files/png/test-wide-gamut-profile.png" => [64, 48, "fa59897bb249b05485379eb0b0847a28"],
         "test/files/png/test.png" => [113, 150, "1601c102d365a1de190daec46301aeeb"],
 
@@ -75,6 +82,7 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-16bit.png" => [64, 48, "78fcdd299a005ff19eb140e7fb629e60"],
         # XXX: no preview because the width rounds down to 0. See the #7118 test below.
         "test/files/png/test-1x30000.png" => :known_bug,
+        "test/files/png/test-6000x4000.png" => [720, 480, "60f8a85a778f16a05c5f5516cccf7a84"],
         "test/files/png/test-corrupt.png" => nil,
         # XXX: the gAMA chunk is ignored. See the #2870 test below.
         "test/files/png/test-gamma-1.8.png" => :known_bug,
@@ -85,12 +93,46 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "test/files/png/test-interlaced.png" => [64, 32, "ee7c665158dd66584c9dadf1ca910f00"],
         "test/files/png/test-offset-canvas.png" => [64, 48, "78fcdd299a005ff19eb140e7fb629e60"],
         "test/files/png/test-p3-profile.png" => [64, 48, "5d62731be89a9b955c3e052a049e6c28"],
+        "test/files/png/test-palette-4bit.png" => [64, 85, "cd211e8ee2e8d5052063ecfa0a56523e"],
         "test/files/png/test-rotation-bad-chunk.png" => [128, 96, "22af908360d7c1de4b718ec08f171d4d"],
         "test/files/png/test-rotation-good-chunk.png" => [64, 128, "13a80598169691c44211a5ee8585158c"],
         "test/files/png/test-smpte-st-2084-profile.png" => [500, 500, "c94dc8fbdddc8f378a9fae838e6ac49a"],
+        "test/files/png/test-truncated.png" => [512, 512, "9b3a0627913259128ccb0dc8a6eb019f"],
         "test/files/png/test-wide-gamut-profile.png" => [64, 48, "0ca8dfbd7b76c4707fa865ac720494cd"],
         "test/files/png/test.png" => [540, 720, "04cc6060af7f88fbd8827343df83d80c"],
       )
+    end
+  end
+
+  context "Generated PNGs" do
+    should "have the right pixel hashes" do
+      assert_generated_pixel_hash("dc1c845d8b8c3b818eba1078cc9ed294", "png", "grey")
+      assert_generated_pixel_hash("dc1c845d8b8c3b818eba1078cc9ed294", "png", "grey", bitdepth: 16)
+      assert_generated_pixel_hash("f6dfb698f425fb40d6e6a38720fa3e44", "png", "grey", bitdepth: 1)
+      assert_generated_pixel_hash("4ba55474ed59981247336a18bed7c71c", "png", "grey", bitdepth: 2)
+      assert_generated_pixel_hash("f7d73fe323d30a8e03b78ede7558f539", "png", "grey", bitdepth: 4)
+      assert_generated_pixel_hash("4db5870983ad75287bb897ce0faebf68", "png", "grey-alpha")
+      assert_generated_pixel_hash("4db5870983ad75287bb897ce0faebf68", "png", "grey-alpha", bitdepth: 16)
+      assert_generated_pixel_hash("ef1460124f17f5228497c6393d0a55bc", "png", "rgb", bitdepth: 16)
+      assert_generated_pixel_hash("426c0801915416ffce6b6e855b629259", "png", "rgba")
+      assert_generated_pixel_hash("426c0801915416ffce6b6e855b629259", "png", "rgba", bitdepth: 16)
+
+      # Big images test that the whole image is hashed, and that libvips can hold interlaced and rotated images in memory.
+      assert_generated_pixel_hash("9e0640d4ad35e114c563fbbb505e019f", "png", "rgb", size: [6000, 4000])
+      assert_generated_pixel_hash("141c67a80ab59a0c1ed094363be4a908", "png", "rgba", size: [6000, 4000], bitdepth: 16, interlace: true)
+      assert_generated_pixel_hash("8c5a2c77f057a3e748b720a60125f9c9", "png", "rotated", size: [6000, 4000])
+
+      # Interlaced PNGs are deinterlaced the same way for every color type, so they're only tested with the biggest kind.
+      # assert_generated_pixel_hash("dc1c845d8b8c3b818eba1078cc9ed294", "png", "grey", interlace: true)
+      # assert_generated_pixel_hash("dc1c845d8b8c3b818eba1078cc9ed294", "png", "grey", bitdepth: 16, interlace: true)
+      # assert_generated_pixel_hash("4db5870983ad75287bb897ce0faebf68", "png", "grey-alpha", interlace: true)
+      # assert_generated_pixel_hash("4db5870983ad75287bb897ce0faebf68", "png", "grey-alpha", bitdepth: 16, interlace: true)
+      # assert_generated_pixel_hash("ef1460124f17f5228497c6393d0a55bc", "png", "rgb", interlace: true)
+      # assert_generated_pixel_hash("ef1460124f17f5228497c6393d0a55bc", "png", "rgb", bitdepth: 16, interlace: true)
+      # assert_generated_pixel_hash("426c0801915416ffce6b6e855b629259", "png", "rgba", interlace: true)
+
+      # Compressed PNGs are tested by test/files/png/test-6000x4000.png.
+      # assert_generated_pixel_hash("ef1460124f17f5228497c6393d0a55bc", "png", "rgb", compression: 6)
     end
   end
 
@@ -187,6 +229,42 @@ class MediaFilePngTest < ActiveSupport::TestCase
         "PNG:Filter" => "Adaptive",
         "PNG:Interlace" => "Noninterlaced",
         "PNG:Gamma" => 1,
+        "Vips:Error" => "libvips error",
+      }, file.metadata.to_h)
+    end
+  end
+
+  context "a PNG that's cut off partway through its pixels" do
+    should "be parsed correctly" do
+      # libvips fails after it's written part of the pixels for `pixel_hash`.
+      file = MediaFile.open("test/files/png/test-truncated.png")
+
+      assert_equal(512, file.width)
+      assert_equal(512, file.height)
+      assert_equal(1286, file.file_size)
+      assert_equal(:png, file.file_ext)
+      assert_equal("image/png", file.mime_type)
+      assert_equal("5e8724d331693a2e6508666c0bcc6e1b", file.md5)
+      assert_equal("5e8724d331693a2e6508666c0bcc6e1b", file.pixel_hash)
+      assert_equal(true, file.is_corrupt?)
+      assert_equal(true, file.is_supported?)
+      assert_equal(false, file.is_animated?)
+      assert_nil(file.duration)
+      assert_equal(1, file.frame_count)
+      assert_nil(file.frame_rate)
+      assert_equal({
+        "File:FileType" => "PNG",
+        "PNG:ImageWidth" => 512,
+        "PNG:ImageHeight" => 512,
+        "PNG:BitDepth" => 8,
+        "PNG:ColorType" => "Grayscale",
+        "PNG:Compression" => "Deflate/Inflate",
+        "PNG:Filter" => "Adaptive",
+        "PNG:Interlace" => "Noninterlaced",
+        "PNG-pHYs:PixelsPerUnitX" => 1000,
+        "PNG-pHYs:PixelsPerUnitY" => 1000,
+        "PNG-pHYs:PixelUnits" => "meters",
+        "ExifTool:Warning" => "Truncated PNG image",
         "Vips:Error" => "libvips error",
       }, file.metadata.to_h)
     end
@@ -649,6 +727,161 @@ class MediaFilePngTest < ActiveSupport::TestCase
     should "be the size of the decoded image for interlaced PNGs" do
       assert_equal(64 * 32 * 3, MediaFile.open("test/files/png/test-interlaced.png").in_memory_size)
       assert_equal(64 * 32 * 3 * 2, MediaFile.open("test/files/png/test-interlaced-16bit.png").in_memory_size)
+    end
+  end
+
+  context "a PNG with a bad chunk CRC" do
+    should "be corrupt if the chunk's data is wrong" do
+      png = File.binread("test/files/png/test.png")
+      offset = png.index("IDAT") + 100
+      png.setbyte(offset, png.getbyte(offset) ^ 0xFF)
+
+      with_media_file(png) do |file|
+        assert_equal(768, file.width)
+        assert_equal(1024, file.height)
+        assert_equal(446_148, file.file_size)
+        assert_equal(:png, file.file_ext)
+        assert_equal("image/png", file.mime_type)
+        assert_equal("d387f7dbde7491182f2a20d0e44403ab", file.md5)
+        assert_equal("d387f7dbde7491182f2a20d0e44403ab", file.pixel_hash)
+        assert_equal(true, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_equal(1, file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "PNG",
+          "PNG:ImageWidth" => 768,
+          "PNG:ImageHeight" => 1024,
+          "PNG:BitDepth" => 8,
+          "PNG:ColorType" => "RGB",
+          "PNG:Compression" => "Deflate/Inflate",
+          "PNG:Filter" => "Adaptive",
+          "PNG:Interlace" => "Noninterlaced",
+          "PNG:VirtualImageWidth" => 768,
+          "PNG:VirtualImageHeight" => 1024,
+          "PNG:VirtualPageUnits" => 0,
+          "PNG-pHYs:PixelsPerUnitX" => 2834,
+          "PNG-pHYs:PixelsPerUnitY" => 2834,
+          "PNG-pHYs:PixelUnits" => "meters",
+          "Vips:Error" => "libvips error",
+        }, file.metadata.to_h)
+      end
+    end
+
+    should "be corrupt if the CRC is wrong" do
+      png = File.binread("test/files/png/test.png")
+      idat = png.index("IDAT")
+      crc = idat + 4 + png[idat - 4, 4].unpack1("N")
+      png.setbyte(crc, png.getbyte(crc) ^ 0xFF)
+
+      with_media_file(png) do |file|
+        assert_equal(768, file.width)
+        assert_equal(1024, file.height)
+        assert_equal(446_148, file.file_size)
+        assert_equal(:png, file.file_ext)
+        assert_equal("image/png", file.mime_type)
+        assert_equal("86fa9c470bc46d29f67efe649596003e", file.md5)
+        assert_equal("86fa9c470bc46d29f67efe649596003e", file.pixel_hash)
+        assert_equal(true, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_equal(1, file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "PNG",
+          "PNG:ImageWidth" => 768,
+          "PNG:ImageHeight" => 1024,
+          "PNG:BitDepth" => 8,
+          "PNG:ColorType" => "RGB",
+          "PNG:Compression" => "Deflate/Inflate",
+          "PNG:Filter" => "Adaptive",
+          "PNG:Interlace" => "Noninterlaced",
+          "PNG:VirtualImageWidth" => 768,
+          "PNG:VirtualImageHeight" => 1024,
+          "PNG:VirtualPageUnits" => 0,
+          "PNG-pHYs:PixelsPerUnitX" => 2834,
+          "PNG-pHYs:PixelsPerUnitY" => 2834,
+          "PNG-pHYs:PixelUnits" => "meters",
+          "Vips:Error" => "libvips error",
+        }, file.metadata.to_h)
+      end
+    end
+  end
+
+  context "a PNG with other data after the IEND chunk" do
+    should "have the same pixel hash as without it" do
+      with_media_file(File.binread("test/files/png/test.png") + File.binread("test/files/archive/directory.zip")) do |file|
+        assert_equal(768, file.width)
+        assert_equal(1024, file.height)
+        assert_equal(446_646, file.file_size)
+        assert_equal(:png, file.file_ext)
+        assert_equal("image/png", file.mime_type)
+        assert_equal("15bf8c23c58459d01b8ad2c232f5cbfd", file.md5)
+        assert_equal("d351db38efb2697d355cf89853099539", file.pixel_hash)
+        assert_equal(false, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_equal(1, file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "PNG",
+          "PNG:ImageWidth" => 768,
+          "PNG:ImageHeight" => 1024,
+          "PNG:BitDepth" => 8,
+          "PNG:ColorType" => "RGB",
+          "PNG:Compression" => "Deflate/Inflate",
+          "PNG:Filter" => "Adaptive",
+          "PNG:Interlace" => "Noninterlaced",
+          "PNG:VirtualImageWidth" => 768,
+          "PNG:VirtualImageHeight" => 1024,
+          "PNG:VirtualPageUnits" => 0,
+          "PNG-pHYs:PixelsPerUnitX" => 2834,
+          "PNG-pHYs:PixelsPerUnitY" => 2834,
+          "PNG-pHYs:PixelUnits" => "meters",
+          "ExifTool:Warning" => "[minor] Trailer data after PNG IEND chunk",
+        }, file.metadata.to_h)
+      end
+    end
+  end
+
+  context "a PNG whose header claims a size bigger than the upload limits" do
+    should "not be decoded" do
+      chunk = ->(type, data) { [data.bytesize, type, data, Zlib.crc32(type + data)].pack("Na4a*N") }
+      png = "\x89PNG\r\n\x1A\n".b + chunk.call("IHDR", [60_000, 60_000, 8, 2, 0, 0, 0].pack("NNCCCCC")) +
+        chunk.call("IDAT", Zlib::Deflate.deflate("\0" * 1000)) + chunk.call("IEND", "")
+
+      with_media_file(png) do |file|
+        assert_equal(60_000, file.width)
+        assert_equal(60_000, file.height)
+        assert_equal(74, file.file_size)
+        assert_equal(:png, file.file_ext)
+        assert_equal("image/png", file.mime_type)
+        assert_equal("1d9557d1cfd365fa242adfc251952d60", file.md5)
+        assert_equal("1d9557d1cfd365fa242adfc251952d60", file.pixel_hash)
+        assert_equal(false, file.is_corrupt?)
+        assert_equal(true, file.is_supported?)
+        assert_equal(false, file.is_animated?)
+        assert_nil(file.duration)
+        assert_equal(1, file.frame_count)
+        assert_nil(file.frame_rate)
+        assert_equal({
+          "File:FileType" => "PNG",
+          "PNG:ImageWidth" => 60_000,
+          "PNG:ImageHeight" => 60_000,
+          "PNG:BitDepth" => 8,
+          "PNG:ColorType" => "RGB",
+          "PNG:Compression" => "Deflate/Inflate",
+          "PNG:Filter" => "Adaptive",
+          "PNG:Interlace" => "Noninterlaced",
+        }, file.metadata.to_h)
+
+        error = assert_raises(MediaAsset::Error) { MediaAsset.validate_media_file!(file, create(:user)) }
+        assert_match(/\AImage resolution is too large/, error.message)
+      end
     end
   end
 end

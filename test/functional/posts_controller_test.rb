@@ -40,11 +40,18 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         create_list(:post, 2)
       end
 
-      should "render the quick edit form buttons" do
-        get posts_path
+      should "render the quick edit form buttons for Gold users" do
+        get_auth posts_path, create(:gold_user)
         assert_response :success
         assert_select "#quick-edit-form input.button-primary[type=submit][value=Update]"
         assert_select "#quick-edit-form button.button-outline-primary[type=button][name=cancel]", text: "Cancel"
+      end
+
+      should "not render the quick edit form for Members" do
+        get_auth posts_path, create(:member_user)
+        assert_response :success
+        assert_select "#mode-box", count: 0
+        assert_select "#quick-edit-form", count: 0
       end
 
       context "the deleted sidebar link" do
@@ -287,15 +294,12 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
-      context "the save search dialog" do
+      context "the save search button" do
         should "save a new search for a search the user hasn't saved" do
           get_auth posts_path(tags: "aaaa"), @user
 
           assert_response :success
-          assert_select "#save-search", text: "Save search"
-          assert_select "#save-search-dialog form[action='/saved_searches']"
-          assert_select "#save-search-dialog input[name=_method]", count: 0
-          assert_select "#save-search-dialog input#saved_search_query[value=aaaa]:not([disabled])"
+          assert_select "#save-search:not([data-edit-url])", text: "Save search"
         end
 
         should "edit the existing search for a search the user has already saved" do
@@ -303,11 +307,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           get_auth posts_path(tags: " AAAA "), @user
 
           assert_response :success
-          assert_select "#save-search", text: "Edit saved search"
-          assert_select "#save-search-dialog form[action='/saved_searches/#{@saved_search.id}']"
-          assert_select "#save-search-dialog input[name=_method][value=patch]"
-          assert_select "#save-search-dialog input#saved_search_query[value=aaaa][disabled]"
-          assert_select "#save-search-dialog input#saved_search_label_string[value=artist]"
+          assert_select "#save-search[data-edit-url='/saved_searches/#{@saved_search.id}/edit']", text: "Edit saved search"
         end
 
         should "not edit another user's search" do
@@ -315,9 +315,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           get_auth posts_path(tags: "aaaa"), @user
 
           assert_response :success
-          assert_select "#save-search", text: "Save search"
-          assert_select "#save-search-dialog form[action='/saved_searches']"
-          assert_select "#save-search-dialog input#saved_search_label_string[value=artist]", count: 0
+          assert_select "#save-search:not([data-edit-url])", text: "Save search"
         end
 
         should "not be shown to anonymous users" do
@@ -493,6 +491,18 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
           get_auth posts_path(tags: "foo"), @user
           assert_select ".tag-change-notice"
+        end
+
+        should "show the wiki's links and excerpt in the wiki excerpt and the meta description" do
+          create(:tag, name: "hat", category: Tag.categories.general, post_count: 1)
+          as(@user) { create(:wiki_page, title: "1girl", body: "A [[hat]] and a [[nonexistent tag]].\n\nSecond paragraph.") }
+          create(:post, tag_string: "1girl")
+          get posts_path, params: { tags: "1girl" }
+
+          assert_response :success
+          assert_select "#excerpt a.dtext-wiki-link.tag-type-#{Tag.categories.general}", text: "hat"
+          assert_select "#excerpt a.dtext-wiki-link.dtext-wiki-does-not-exist.dtext-tag-does-not-exist", text: "nonexistent tag"
+          assert_select "meta[name=description][content=?]", "See 1 1Girl images on #{Danbooru.config.app_name}. A hat and a nonexistent tag."
         end
 
         should "show deleted posts for a status:DELETED search" do
@@ -690,6 +700,11 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_redirected_to(@post)
         end
 
+        should "ignore case" do
+          get posts_path, params: { md5: @post.md5.upcase }
+          assert_redirected_to(@post)
+        end
+
         should "return error on nonexistent md5" do
           get posts_path(md5: "foo")
           assert_response 404
@@ -731,16 +746,12 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_equal([@hidden_post.id], response.parsed_body.pluck("id"))
         end
 
-        should "not allow partial md5 searches through nested searches by non-moderators" do
-          %w[like ilike regex not_like not_ilike not_regex].each do |op|
-            right, wrong = [@hidden_post.md5.first(4), "!!!!"].map { |prefix| op.end_with?("regex") ? "^#{prefix}" : "#{prefix}*" }
+        should "return an error for partial md5 searches through nested searches by non-moderators" do
+          get users_path(search: { posts: { md5_like: "0*" }}), as: :json
+          assert_response 422
 
-            get users_path(search: { posts: { id: @hidden_post.id, "md5_#{op}": right }}), as: :json
-            right_ids = response.parsed_body.pluck("id")
-            get users_path(search: { posts: { id: @hidden_post.id, "md5_#{op}": wrong }}), as: :json
-
-            assert_equal(right_ids, response.parsed_body.pluck("id"), op)
-          end
+          get users_path(search: { posts: { md5_not_regex: "^0" }}), as: :json
+          assert_response 422
         end
 
         should "allow exact md5 searches through nested searches by non-moderators" do
@@ -1056,6 +1067,15 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_select "a.comment-upvote-link[href=?]", login_path(url: post_path(@post)), count: 2
       end
 
+      should "not link to danbooru.donmai.us when the post is hidden by safe mode" do
+        @post = create(:post, rating: "e")
+        get post_path(@post, safe_mode: true)
+
+        assert_response :success
+        assert_select ".image-container p", text: /Disable safe mode to view it/
+        assert_select ".image-container a[href='https://danbooru.donmai.us']", count: 0
+      end
+
       should "show previews of the child posts" do
         create_list(:post, 3, parent: @post)
 
@@ -1103,15 +1123,10 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_select "iframe.flash-player[sandbox=allow-scripts][srcdoc*=?]", post.media_asset.variant(:original).file_url
       end
 
-      should "render the add to pool form" do
+      should "render the add to pool link" do
         get_auth post_path(@post), @user
         assert_response :success
-        assert_select "#add-to-pool-dialog form[action=?]", "/pool_element.js" do
-          assert_select "input[type=hidden][name=post_id][value=?]", @post.id.to_s
-          assert_select "input[name=pool_name]"
-          assert_select "input.button-primary[type=submit][value=Add]"
-          assert_select "button[name=cancel]", text: "Cancel"
-        end
+        assert_select "#post-option-add-to-pool a[href=?][data-dialog='add to pool']", new_pool_element_path(post_id: @post.id)
       end
 
       should "render the mark as translated form" do
@@ -1418,6 +1433,19 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_redirected_to post1
         assert_equal("post1 post2", post1.reload.tag_string)
         assert_equal("e", post1.rating)
+      end
+
+      should "keep an edit saved after the original post was loaded when merging tags into a duplicate" do
+        media_asset = create(:media_asset)
+        post1 = create_post!(rating: "s", tag_string: "post1", media_asset: media_asset)
+        stale_post = Post.find(post1.id)
+        Post.stubs(:find_by!).with(md5: post1.md5).returns(stale_post)
+        as(create(:user)) { post1.update!(tag_string: "post1 zzzz") }
+
+        create_post!(rating: "s", tag_string: "post2", media_asset: media_asset)
+
+        assert_equal("post1 post2 zzzz", post1.reload.tag_string)
+        assert_equal(1, Tag.find_by_name("zzzz").post_count)
       end
 
       should "not let a user remove restricted tags from a duplicate they can't see" do
@@ -1736,6 +1764,50 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
         assert_nil(@post.parent_id)
       end
+
+      context "when another edit is saved after the post is loaded" do
+        setup do
+          stale_post = Post.find(@post.id)
+          Post.stubs(:find).with(@post.id.to_s).returns(stale_post)
+          as(create(:user)) { @post.update!(tag_string: "aaaa bbbb", rating: "e") }
+        end
+
+        should "apply the edit on top of the other edit" do
+          put_auth post_path(@post), @user, params: { post: { old_tag_string: "aaaa", tag_string: "aaaa cccc", old_rating: "q", rating: "q" }}
+
+          assert_redirected_to post_path(@post)
+          assert_equal("aaaa bbbb cccc", @post.reload.tag_string)
+          assert_equal("e", @post.rating)
+          assert_equal(1, Tag.find_by_name("bbbb").post_count)
+        end
+
+        should "remove the other edit's tags when the edit replaces the whole tag string" do
+          put_auth post_path(@post, format: :json), @user, params: { post: { tag_string: "cccc" }}
+
+          assert_response :success
+          assert_equal("cccc", @post.reload.tag_string)
+          assert_equal(0, Tag.find_by_name("bbbb").post_count)
+        end
+      end
+
+      should "not allow unprivileged users to update a post that was banned after it was loaded" do
+        stale_post = Post.find(@post.id)
+        Post.stubs(:find).with(@post.id.to_s).returns(stale_post)
+        @post.ban!(create(:approver))
+
+        put_auth post_path(@post), @user, params: { post: { tag_string: "blah" }}
+
+        assert_response 403
+        assert_equal("aaaa", @post.reload.tag_string)
+      end
+
+      should "not create new tags when the edit fails validation" do
+        put_auth post_path(@post), @user, params: { post: { tag_string: "aaaa cccc", rating: "z" }}
+
+        assert_redirected_to post_path(@post)
+        assert_equal("aaaa", @post.reload.tag_string)
+        assert_nil(Tag.find_by_name("cccc"))
+      end
     end
 
     context "destroy action" do
@@ -1774,10 +1846,11 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "not delete the post if the post is already deleted" do
-        delete_auth post_path(@post), @user, params: { commit: "Delete" }
+        @post.update!(is_deleted: true)
+        delete_auth post_path(@post), @approver, params: { commit: "Delete" }
 
         assert_response 403
-        assert_equal(false, @post.is_deleted?)
+        assert_equal(true, @post.reload.is_deleted?)
         assert_equal(0, @post.flags.count)
       end
 
@@ -1785,7 +1858,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         delete_auth post_path(@post), @user, params: { commit: "Delete" }
 
         assert_response 403
-        assert_equal(false, @post.is_deleted?)
+        assert_equal(false, @post.reload.is_deleted?)
         assert_equal(0, @post.flags.count)
       end
 
@@ -1801,7 +1874,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         delete_auth post_path(@post), @approver, xhr: true
 
         assert_response :success
-        assert_equal(false, @post.is_deleted?)
+        assert_equal(false, @post.reload.is_deleted?)
       end
 
       should "not raise an exception and should show an error notice if the reason is blank" do
@@ -1845,6 +1918,19 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_response 422
       end
 
+      should "revert an edit saved after the post was loaded" do
+        version = @post.versions.first
+        stale_post = Post.find(@post.id)
+        Post.stubs(:find).with(@post.id.to_s).returns(stale_post)
+        as(create(:user)) { @post.update!(tag_string: "zzz bbbb") }
+
+        put_auth revert_post_path(@post), @user, params: { version_id: version.id }
+
+        assert_redirected_to post_path(@post)
+        assert_equal("aaaa", @post.reload.tag_string)
+        assert_equal(0, Tag.find_by_name("bbbb").post_count)
+      end
+
       should "not allow reverting to a previous version of another post" do
         @post2 = as(@user) { create(:post, uploader_id: @user.id, tag_string: "herp") }
 
@@ -1852,6 +1938,15 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         @post.reload
         assert_not_equal(@post.tag_string, @post2.tag_string)
         assert_response :missing
+      end
+
+      should "not reveal whether a version belongs to a post the user can't see" do
+        @post2 = as(@user) { create(:post) }
+        @post.update!(is_banned: true)
+
+        put_auth revert_post_path(@post), create(:user), params: { version_id: @post2.versions.first.id }
+
+        assert_response 403
       end
     end
 
@@ -1877,6 +1972,32 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(1, @dst.reload.notes.active.length)
         assert_equal(true, @dst.has_embedded_notes)
         assert_equal("lowres partially_translated translated", @dst.tag_string)
+      end
+
+      should "keep an edit to the destination post saved after it was loaded" do
+        stale_dst = Post.find(@dst.id)
+        Post.stubs(:find).with(@src.id.to_s).returns(@src)
+        Post.stubs(:find).with(@dst.id.to_s).returns(stale_dst)
+        as(create(:user)) { @dst.update!(tag_string: "translation_request zzzz") }
+
+        put_auth copy_notes_post_path(@src), @user, params: { other_post_id: @dst.id }
+
+        assert_response :success
+        assert_equal("lowres partially_translated translated zzzz", @dst.reload.tag_string)
+        assert_equal(1, Tag.find_by_name("zzzz").post_count)
+      end
+
+      should "not copy notes to a post that was banned after it was loaded" do
+        stale_dst = Post.find(@dst.id)
+        Post.stubs(:find).with(@src.id.to_s).returns(@src)
+        Post.stubs(:find).with(@dst.id.to_s).returns(stale_dst)
+        @dst.ban!(create(:approver))
+
+        put_auth copy_notes_post_path(@src), @user, params: { other_post_id: @dst.id }
+
+        assert_response 403
+        assert_equal(0, @dst.notes.count)
+        assert_equal(false, @dst.reload.has_tag?("translated"))
       end
 
       should "copy notes from a banned post" do
@@ -1915,6 +2036,19 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         put_auth mark_as_translated_post_path(@post), @user, params: { post: { check_translation: false, partially_translated: false }}
         assert_redirected_to @post
         assert(@post.reload.has_tag?("translated"))
+      end
+
+      should "keep an edit saved after the post was loaded" do
+        stale_post = Post.find(@post.id)
+        Post.stubs(:find).with(@post.id.to_s).returns(stale_post)
+        as(create(:user)) { @post.update!(tag_string: "#{@post.tag_string} zzzz") }
+
+        put_auth mark_as_translated_post_path(@post), @user, params: { post: { check_translation: false, partially_translated: false }}
+
+        assert_redirected_to @post
+        assert(@post.reload.has_tag?("translated"))
+        assert(@post.has_tag?("zzzz"))
+        assert_equal(1, Tag.find_by_name("zzzz").post_count)
       end
     end
   end

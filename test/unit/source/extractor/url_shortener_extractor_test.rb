@@ -109,6 +109,7 @@ module Source::Tests::Extractor
       assert_redirects_to("https://href.li/?bad", nil)
       assert_redirects_to("https://hoyo.link/bad", nil)
       assert_redirects_to("https://hoyo.link/80GCFBAL?q=bad", nil)
+      assert_redirects_to("https://hoyo.link/80GCFBAL?q=25tufAgwB8N%26foo%3Dbar", nil)
       assert_redirects_to("https://photos.app.goo.gl/bad", nil)
       assert_redirects_to("https://is.gd/zzqpxkv8w7d2", nil)
       assert_redirects_to("https://ow.ly/qwoifjqwio", nil)
@@ -139,6 +140,11 @@ module Source::Tests::Extractor
       assert_redirects_to("https://xhslink.com/C/n6OjWF", nil)
       assert_redirects_to("http://xhslink.com/a/KNEOVM4zO1Xdb", nil)
       assert_redirects_to("http://xhslink.com/a/jqL6B32eU0F7，复制本条信息，打开", nil)
+    end
+
+    context "A shortened URL with a path that starts with another host" do
+      assert_redirects_to("https://tinyurl.com//is.gd/UeUnvf", nil)
+      assert_redirects_to("https://amzn.asia//amzn.asia/bGjatHL", nil)
     end
 
     context "A valid wrapped URL" do

@@ -175,6 +175,16 @@ class PumaTest < ActiveSupport::TestCase
       end
     end
 
+    should "reject requests with an invalid Accept or Content-Type header" do
+      spawn_server(CONSIDER_ALL_REQUESTS_LOCAL: false) do |uri|
+        assert_equal(406, request_status(:get, uri, headers: { "Accept" => "text/html,image/" }))
+        assert_equal(406, request_status(:post, uri, headers: { "Content-Type" => "foo" }, body: "a"))
+
+        response = Danbooru::Http.post("#{uri}/posts", headers: { "Content-Type" => "foo" }, body: "a")
+        assert_equal("Not acceptable.\n", response.to_s)
+      end
+    end
+
     should "reject HTTP/1.1 requests without a Host header" do
       spawn_server do |uri|
         response = TCPSocket.open("localhost", URI.parse(uri).port) do |socket|
@@ -190,10 +200,8 @@ class PumaTest < ActiveSupport::TestCase
 
   def spawn_server(**env)
     log_file = Danbooru::Tempfile.new("danbooru-puma-test-")
-    port = reserve_port
-    uri = "http://localhost:#{port}"
     env = {
-      PUMA_PORT: port,
+      PUMA_PORT: 0, # Let the OS pick a free port, so parallel tests can't take it before the server starts.
       PUMA_WORKERS: 0,
       **env,
     }.stringify_keys.transform_values(&:to_s)
@@ -201,7 +209,7 @@ class PumaTest < ActiveSupport::TestCase
     pid = Process.spawn(env, *%w[bin/rails server --no-daemon], chdir: Rails.root.to_s, out: log_file.path, err: log_file.path)
 
     begin
-      wait_for_server(uri, pid)
+      uri = wait_for_server(log_file, pid)
     rescue StandardError => e
       raise e.class, "#{e.message}\n\nServer log:\n#{File.read(log_file.path)}"
     end
@@ -216,20 +224,21 @@ class PumaTest < ActiveSupport::TestCase
     end
   end
 
-  def reserve_port
-    TCPServer.open("localhost", 0) { |server| server.addr[1] }
-  end
-
   def request_status(verb, uri, headers: {}, **options)
     headers = { "Accept" => "application/json", "X-Http-Method-Override" => "GET", **headers }
     Danbooru::Http.public_send(verb, "#{uri}/posts", headers: headers, **options).status.to_i
   end
 
-  def wait_for_server(uri, pid)
+  # Waits for the server to start and returns its URL.
+  def wait_for_server(log_file, pid)
     Timeout.timeout(30) do
       loop do
         raise "server exited unexpectedly" unless process_running?(pid)
-        return if Danbooru::Http.timeout(1).get("#{uri}/up").status.to_i == 204
+
+        # * Listening on http://0.0.0.0:42433
+        port = File.read(log_file.path)[%r{Listening on http://\S+:(\d+)\n}, 1]
+        uri = "http://localhost:#{port}"
+        return uri if port && Danbooru::Http.timeout(1).get("#{uri}/up").status.to_i == 204
 
         sleep 0.1
       end

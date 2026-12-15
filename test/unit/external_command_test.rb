@@ -167,10 +167,13 @@ class ExternalCommandTest < ActiveSupport::TestCase
 
     should "kill the command and not leak files if it can't wait for the command" do
       ExternalCommand::LibC.stubs(:pidfd_open!).raises(Errno::EPERM)
+      GC.start
       open_files = Dir.children("/proc/self/fd").size
 
       assert_raises(Errno::EPERM) { ExternalCommand.run("sleep 32") }
-      assert_equal(open_files, Dir.children("/proc/self/fd").size)
+
+      # Other files can be closed while this runs, for example when temp files from other tests are garbage collected.
+      assert_operator(Dir.children("/proc/self/fd").size, :<=, open_files)
       assert_empty(`ps -eo args`.lines.map(&:strip).grep(/\Asleep 32\z/))
     end
 
@@ -219,11 +222,14 @@ class ExternalCommandTest < ActiveSupport::TestCase
     end
 
     should "not leak files if the sandbox can't be built" do
-      open_files = Dir.children("/proc/self/fd").size
       Seccomp.stubs(:allow).raises(Errno::EINVAL)
+      GC.start
+      open_files = Dir.children("/proc/self/fd").size
 
       assert_raises(Errno::EINVAL) { ExternalCommand.run("echo hello") }
-      assert_equal(open_files, Dir.children("/proc/self/fd").size)
+
+      # Other files can be closed while this runs, for example when temp files from other tests are garbage collected.
+      assert_operator(Dir.children("/proc/self/fd").size, :<=, open_files)
     end
 
     should "kill commands that are interrupted by another timeout" do
@@ -468,8 +474,13 @@ class ExternalCommandTest < ActiveSupport::TestCase
       should "not let commands signal other processes" do
         assert_raises(ExternalCommand::SyscallError) { syscall!("kill", Process.pid, 0) }
         assert_raises(ExternalCommand::SyscallError) { syscall!("tgkill", Process.pid, Process.pid, 0) }
-        assert_equal("[-1, #{Errno::EPERM::Errno}]\n", syscall!("tgkill", Process.pid, Process.pid, Signal.list["ABRT"]))
+        assert_raises(ExternalCommand::SyscallError) { syscall!("tgkill", Process.pid, Process.pid, Signal.list["ABRT"]) }
         assert_equal("[-1, #{Errno::EPERM::Errno}]\n", syscall!("tkill", Process.pid, Signal.list["ABRT"]))
+      end
+
+      should "let commands signal their own threads" do
+        # "Process.pid" is the command's own pid.
+        assert_match(/\A\[0, /, syscall!("tgkill", "Process.pid", "Process.pid", Signal.list["VTALRM"]))
       end
 
       should "not let commands use dangerous syscalls" do

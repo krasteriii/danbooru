@@ -13,13 +13,14 @@ class FavoriteGroupsController < ApplicationController
 
   def show
     @favorite_group = authorize FavoriteGroup.find(params[:id])
-    @posts = @favorite_group.posts.paginate(params[:page], limit: per_page, count: @favorite_group.post_count)
+    @posts = @favorite_group.posts.includes(:media_asset).paginate(params[:page], limit: per_page, count: @favorite_group.post_count)
 
     respond_with(@favorite_group)
   end
 
   def new
     @favorite_group = authorize FavoriteGroup.new(creator: CurrentUser.user)
+    @post = Post.visible(CurrentUser.user).find(params.expect(:post_id)) if params[:post_id].present? || request.format.js?
     respond_with(@favorite_group)
   end
 

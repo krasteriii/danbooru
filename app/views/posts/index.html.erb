@@ -30,8 +30,10 @@
     <section id="options-box">
       <h2>Options</h2>
       <ul>
-        <% if policy(SavedSearch).create? %>
-          <li><%= button_tag(bookmark_icon + (saved_search ? " Edit saved search" : " Save search"), id: "save-search") %></li>
+        <% if saved_search %>
+          <li><%= button_tag(bookmark_icon + " Edit saved search", id: "save-search", "data-edit-url": edit_saved_search_path(saved_search)) %></li>
+        <% elsif policy(SavedSearch).create? %>
+          <li><%= button_tag(bookmark_icon + " Save search", id: "save-search") %></li>
         <% end %>
       </ul>
     </section>
@@ -105,16 +107,18 @@
     </li>
   </menu>
 
-  <div id="quick-edit-div" style="display: none;">
-    <h2>Edit</h2>
+  <% if policy(Post).can_use_mode_menu? %>
+    <div id="quick-edit-div" style="display: none;">
+      <h2>Edit</h2>
 
-    <%= edit_form_for(:post, html: { id: "quick-edit-form" }) do |f| %>
-      <%= f.input :old_tag_string, as: :hidden %>
-      <%= render TagEditorComponent.new(form: f) %>
-      <%= f.submit_button "Update", data: { disable_with: false } %>
-      <%= f.cancel_button %>
-    <% end %>
-  </div>
+      <%= edit_form_for(:post, html: { id: "quick-edit-form" }) do |f| %>
+        <%= f.input :old_tag_string, as: :hidden %>
+        <%= render TagEditorComponent.new(form: f) %>
+        <%= f.submit_button "Update", data: { disable_with: false } %>
+        <%= f.cancel_button %>
+      <% end %>
+    </div>
+  <% end %>
 
   <div id="excerpt" style="display: none;">
     <% if @post_set.artist.present? && @post_set.artist.is_banned? && !CurrentUser.user.is_approver? %>
@@ -230,10 +234,6 @@
     <% end %>
   </div>
 <% end %>
-
-<div id="saved-searches-nav">
-  <%= render "saved_searches/interface", saved_search: saved_search %>
-</div>
 
 <% if params[:tags] =~ /search:/ %>
   <%= render "saved_searches/secondary_links" %>

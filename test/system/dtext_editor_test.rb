@@ -66,6 +66,13 @@ class DtextEditorSystemTest < ApplicationSystemTestCase
         @full_editor_field = find(@full_editor_selector)
       end
 
+      should "open the DText help in a dialog" do
+        find(".new-comment .dtext-editor a[href='/static/dtext_help']").click
+
+        assert_selector "dialog .dialog-title", text: "DText Help"
+        assert_selector "dialog #dtext-help"
+      end
+
       should "wrap the selected word in the right markup when clicking each toolbar button" do
         {
           "Bold (Ctrl+B)" => "hello [b]world[/b]",
@@ -341,6 +348,26 @@ class DtextEditorSystemTest < ApplicationSystemTestCase
           paste_dtext(url, selector: @full_editor_selector)
 
           assert_equal "hello post #123", @full_editor_field.value
+        end
+
+        should "convert a wiki page URL with a dot in the title to a wiki link" do
+          url = URI.join(current_url, "/wiki_pages/st._louis_(azur_lane)").to_s
+          @full_editor_field.set("hello ")
+          select_dtext(6, 6, selector: @full_editor_selector)
+
+          paste_dtext(url, selector: @full_editor_selector)
+
+          assert_equal "hello [[st. louis (azur lane)]]", @full_editor_field.value
+        end
+
+        should "not convert a wiki page API URL to a wiki link" do
+          url = URI.join(current_url, "/wiki_pages/touhou.json").to_s
+          @full_editor_field.set("hello ")
+          select_dtext(6, 6, selector: @full_editor_selector)
+
+          paste_dtext(url, selector: @full_editor_selector)
+
+          assert_equal "hello #{url}", @full_editor_field.value
         end
 
         should "create a named link when text is selected" do

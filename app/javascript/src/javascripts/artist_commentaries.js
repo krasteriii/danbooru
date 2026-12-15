@@ -17,8 +17,6 @@ ArtistCommentary.initialize_all = function() {
     if ($("#original-artist-commentary").length && $("#translated-artist-commentary").length) {
       this.initialize_commentary_display_tabs();
     }
-
-    this.initialize_edit_commentary_dialog();
   }
 }
 
@@ -35,22 +33,6 @@ ArtistCommentary.initialize_commentary_display_tabs = function() {
     $("#commentary-sections li").removeClass("active");
     $(e.target).parent("li").addClass("active");
     e.preventDefault();
-  });
-}
-
-ArtistCommentary.initialize_edit_commentary_dialog = function() {
-  $("#add-commentary-dialog").dialog({
-    autoOpen: false,
-    width: 700,
-  });
-
-  $('#add-commentary-dialog #edit-commentary').submit(function() {
-    $('#add-commentary-dialog').dialog('close');
-  });
-
-  $("#add-commentary").on("click.danbooru", function(e) {
-    e.preventDefault();
-    $("#add-commentary-dialog").dialog("open");
   });
 }
 
@@ -95,6 +77,16 @@ ArtistCommentary.from_post_id = function(post_id) {
 };
 
 ArtistCommentary.fill_commentary = function(commentary) {
+  // The API returns the "\r\n" line endings that browsers submit, but textarea values use "\n".
+  let normalize = (text) => (text || "").replace(/\r\n?/g, "\n").trim();
+  commentary = {
+    ...commentary,
+    original_title: normalize(commentary.original_title),
+    original_description: normalize(commentary.original_description),
+    translated_title: normalize(commentary.translated_title),
+    translated_description: normalize(commentary.translated_description),
+  };
+
   var description = ArtistCommentary.merge_commentaries($("#artist_commentary_original_description").val().trim(), commentary);
   $("#artist_commentary_original_description").val(description);
 
@@ -127,11 +119,13 @@ ArtistCommentary.merge_commentaries = function(description, commentary) {
   }
 };
 
-// Update commentary field if it's blank, signal an error if there's a conflict.
+// Update commentary field if it's blank, signal an error if there's a conflict. A blank value never conflicts.
 ArtistCommentary.update_field = function($field, value) {
   $field.closest(".input").removeClass("field_with_errors");
 
-  if ($field.val().trim() === "") {
+  if (value === "") {
+    return true;
+  } else if ($field.val().trim() === "") {
     $field.val(value);
     return true;
   } else if ($field.val().trim() !== value) {

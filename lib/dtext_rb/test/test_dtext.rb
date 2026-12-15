@@ -2,7 +2,6 @@
 
 require "dtext"
 require "cgi"
-require "benchmark"
 require "minitest/autorun"
 
 class DTextParserTest < Minitest::Test
@@ -48,7 +47,10 @@ class DTextParserTest < Minitest::Test
   end
 
   def assert_fast_parse(input, max_time: 0.5)
-    elapsed = Benchmark.realtime { parse(input) }
+    # Measure CPU time instead of real time, so that the test doesn't fail when other processes are using the CPU.
+    start = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID)
+    parse(input)
+    elapsed = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - start
     assert_operator(elapsed, :<, max_time, "Parsing #{input[0, 20].inspect}... (#{input.size} chars) took #{elapsed.round(3)}s")
   end
 
@@ -677,6 +679,15 @@ class DTextParserTest < Minitest::Test
     assert_parse("<p>foo <code> bar </code></p>", "foo [code] bar [/code]")
     assert_parse("<p>foo <code>bar</code></p>", "foo [code]\nbar\n[/code]")
     assert_parse("<p>foo <code>bar </code></p>", "foo [code] \nbar \n[/code]")
+
+    assert_inline_parse("x", "[code]x[/code]")
+    assert_inline_parse("x", "[code=ruby]x[/code]")
+    assert_inline_parse("x", "[code=ruby]\nx\n[/code]")
+    assert_inline_parse("x", "<code=ruby>x</code>")
+    assert_inline_parse("x", "```ruby\nx\n```")
+    assert_inline_parse("ax", "a\n[code]x[/code]")
+    assert_inline_parse("ax", "a\n[code=ruby]x[/code]")
+    assert_inline_parse(%{a <code class="language-ruby">x</code>}, "a [code=ruby]x[/code]")
   end
 
   def test_code_fence
@@ -1023,6 +1034,15 @@ class DTextParserTest < Minitest::Test
     assert_inline_parse('<a class="dtext-link" href="/posts">test</a>', "[/posts](test)")
     assert_inline_parse("[/b](test)", "[/b](test)")
     assert_inline_parse("[/b]blah[/b](test)", "[/b]blah[/b](test)")
+
+    assert_parse("<p>[/quote]x](y)</p>", "[/quote]x](y)")
+    assert_parse("<p>[/QUOTE]x](/y)</p>", "[/QUOTE]x](/y)")
+    assert_parse("<p>[/expand]x](y)</p>", "[/expand]x](y)")
+    assert_parse("<blockquote><p>a</p></blockquote><p>x](y)</p>", "[quote]a[/quote]x](y)")
+    assert_parse(%{<p><a class="dtext-link" href="/quotes">y</a></p>}, "[/quotes](y)")
+    assert_parse(%{<p><a class="dtext-link" href="/quote/1">y</a></p>}, "[/quote/1](y)")
+    assert_inline_parse("[/quote]x](y)", "[/quote]x](y)")
+    assert_inline_parse("[/expand]x](y)", "[/expand]x](y)")
 
     assert_inline_parse('<a rel="external nofollow noreferrer" class="dtext-link dtext-external-link dtext-named-external-link" href="http://example.com">foo</a>(test)', '"foo":[http://example.com](test)')
     assert_inline_parse('<a class="dtext-link" href="/posts">foo</a>(test)', '"foo":[/posts](test)')

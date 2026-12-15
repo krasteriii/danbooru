@@ -123,6 +123,34 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#post-version-#{@post.versions[0].id} ins.diff-obsolete", text: "rating:s"
       end
 
+      should "list a post's versions by version number when their IDs and timestamps are out of order" do
+        timestamp = @post2.versions.first.updated_at
+        v3 = as(@user) { create(:post_version, post: @post2, version: 3, updated_at: timestamp) }
+        v2 = as(@user) { create(:post_version, post: @post2, version: 2, updated_at: timestamp) }
+
+        v1 = @post2.versions.first
+
+        get post_versions_path(search: { post_id: @post2.id }), as: :json
+        assert_response :success
+        assert_equal([v3.id, v2.id, v1.id], response.parsed_body.pluck("id"))
+
+        get post_versions_path(search: { post_id: @post2.id })
+        assert_response :success
+        assert_equal(["post-version-#{v3.id}", "post-version-#{v2.id}", "post-version-#{v1.id}"], css_select("#post-versions-table tbody tr").pluck("id"))
+
+        get post_versions_path(search: { post_id: @post2.id, order: "custom", id: "#{v2.id},#{v1.id},#{v3.id}" }), as: :json
+        assert_response :success
+        assert_equal([v2.id, v1.id, v3.id], response.parsed_body.pluck("id"))
+      end
+
+      should "return 422 for a post_id param that's an array or a hash" do
+        get post_versions_path, params: { search: { post_id: [@post.id] }}, as: :json
+        assert_response 422
+
+        get post_versions_path, params: { search: { post_id: { a: @post.id }}}, as: :json
+        assert_response 422
+      end
+
       should "show every post when searching for multiple post IDs" do
         get_auth post_versions_path, @user, params: { search: { post_id: "#{@post.id},#{@post2.id}" }}
 
@@ -213,6 +241,42 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("e", @post.reload.rating)
         assert_equal("3 tagme", @post.tag_string)
         assert_equal("http://blah.com", @post.source)
+      end
+
+      should "keep an edit saved after the post was loaded" do
+        version = @post.versions.second
+        stale_version = PostVersion.find(version.id)
+        stale_version.post.tag_string
+        PostVersion.stubs(:find).with(version.id.to_s).returns(stale_version)
+        as(create(:user)) { @post.update!(tag_string: "2 3 zzzz") }
+
+        put_auth undo_post_version_path(version), @user
+
+        assert_response :redirect
+        assert_equal("3 tagme zzzz", @post.reload.tag_string)
+        assert_equal(1, Tag.find_by_name("zzzz").post_count)
+      end
+
+      should "not allow undoing edits to a post that was banned after it was loaded" do
+        version = @post.versions.second
+        stale_version = PostVersion.find(version.id)
+        stale_version.post.tag_string
+        PostVersion.stubs(:find).with(version.id.to_s).returns(stale_version)
+        @post.update!(is_banned: true)
+
+        put_auth undo_post_version_path(version), create(:user)
+
+        assert_response 403
+        assert_equal("2 3", @post.reload.tag_string)
+      end
+
+      should "not allow undoing edits to posts that don't exist" do
+        version = @post.versions.second
+        Post.where(id: @post.id).delete_all
+
+        put_auth undo_post_version_path(version), @user
+
+        assert_response 403
       end
 
       should "not allow undoing edits to posts the user can't see" do

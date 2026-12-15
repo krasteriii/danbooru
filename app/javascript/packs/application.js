@@ -38,6 +38,7 @@ import CommentVotesTooltipComponent from "../src/javascripts/comment_votes_toolt
 import Cookie from "../src/javascripts/cookie.js";
 import CurrentUser from "../src/javascripts/current_user.js";
 import Device from "../src/javascripts/device.js";
+import Dialog from "../src/javascripts/dialog.js";
 import Draggable from "../src/javascripts/draggable.js";
 import DTextEditor from "../src/javascripts/dtext_editor.js";
 import FavoritesTooltipComponent from "../src/javascripts/favorites_tooltip_component.js";
@@ -64,7 +65,7 @@ import TimeSeriesComponent from "../src/javascripts/time_series_component.js";
 import UploadPostComponent from "../src/javascripts/upload_post_component.js";
 import UploadMediaAsset from "../src/javascripts/upload_media_assets.js";
 import UserTooltip from "../src/javascripts/user_tooltips.js";
-import Utility, { emojiMatches } from "../src/javascripts/utility.js";
+import Utility from "../src/javascripts/utility.js";
 import escape from "lodash/escape";
 import VideoPlayer from "../src/javascripts/video_player.js";
 
@@ -79,6 +80,7 @@ Danbooru.CommentVotesTooltipComponent = CommentVotesTooltipComponent;
 Danbooru.Cookie = Cookie;
 Danbooru.CurrentUser = CurrentUser;
 Danbooru.Device = Device;
+Danbooru.Dialog = Dialog;
 Danbooru.Draggable = Draggable;
 Danbooru.DTextEditor = DTextEditor;
 Danbooru.FavoritesTooltipComponent = FavoritesTooltipComponent;
@@ -122,11 +124,10 @@ window.Danbooru = Danbooru;
 Alpine.plugin(morph);
 Alpine.plugin(persist)
 
-// Let Alpine expressions call these as `$copyToClipboard(text)`, `$printPage(url)`, `$emojiMatches(name, search)`,
-// and `$notice(text)`. `$notice` takes plain text, not HTML.
+// Let Alpine expressions call these as `$copyToClipboard(text)`, `$printPage(url)`, and `$notice(text)`. `$notice`
+// takes plain text, not HTML.
 Alpine.magic("copyToClipboard", () => Utility.copyToClipboard);
 Alpine.magic("printPage", () => Utility.printPage);
-Alpine.magic("emojiMatches", () => emojiMatches);
 Alpine.magic("notice", () => (text) => Notice.info(escape(text)));
 
 // The news ticker. Used as `x-data="newsUpdateComponent(id)"`. Remembers the last dismissed news update in a cookie.

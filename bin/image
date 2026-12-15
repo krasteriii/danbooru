@@ -32,6 +32,7 @@
 require "json"
 require "stringio"
 require "digest/md5"
+require "io/nonblock"
 
 # Silence libvips warnings, so they don't get mixed up with the output. This must be set before libvips is loaded.
 ENV["VIPS_WARNING"] = "0"
@@ -144,7 +145,11 @@ class ImageCommand
   #   animated images, and its size in memory (see `in_memory_size`).
   # @raise [Vips::Error] If the header can't be read.
   def self.info(ext, file)
-    return { status: "unsupported" } if ext == "avif" && !plain_avif?(file)
+    if ext == "avif"
+      boxes = File.open(file, "rb") { read_boxes(it, %w[meta], trailing_data: true) }
+      return { status: "corrupt" } if boxes.nil?
+      return { status: "unsupported" } unless plain_avif?(boxes)
+    end
 
     image = open_image(ext, file, rotate: false)
     width, height = displayed_size(ext, image)
@@ -162,9 +167,10 @@ class ImageCommand
   # AVIFs are only read if their primary item is a plain image, not something like a grid built from other images,
   # because the header gives the primary item's declared size, not the size of the images it's built from.
   #
+  # @param boxes [Array<(String, String)>] The AVIF's top-level `meta` boxes, from `read_boxes`.
   # @return [Boolean] True if the AVIF's primary item is a plain "av01" image.
-  def self.plain_avif?(file)
-    return false unless File.open(file, "rb") { read_boxes(it, %w[meta]) } in [["meta", meta]]
+  def self.plain_avif?(boxes)
+    return false unless boxes in [["meta", meta]]
 
     # meta: version and flags (4 bytes), then the other boxes
     boxes = read_boxes(StringIO.new(meta.byteslice(4..).to_s), %w[pitm iinf]).to_a
@@ -197,16 +203,23 @@ class ImageCommand
   #
   # @param io [IO] The file, or the contents of a box.
   # @param types [Array<String>] The types of the boxes to read.
+  # @param trailing_data [Boolean] Whether to ignore data after the last box that doesn't start with a box header, like
+  #   padding or an appended file. Data that starts with a box header is still read as a box, so truncated boxes are
+  #   still malformed.
   # @return [Array<(String, String)>, nil] The type and contents of each wanted box, or nil if a box is malformed, or
   #   there are too many boxes.
-  def self.read_boxes(io, types)
+  def self.read_boxes(io, types, trailing_data: false)
     boxes = []
 
     # An AVIF has a few top-level boxes, and one `infe` box for each item.
     1_000.times do
       return boxes if io.eof?
 
-      size, type = io.read(8).to_s.unpack("Na4")
+      header = io.read(8).to_s
+      size, type = header.unpack("Na4")
+
+      # Box types are 4 printable ASCII characters, like "ftyp", "meta", or "mdat".
+      return boxes if trailing_data && !header.match?(/\A.{4}[\x20-\x7E]{4}\z/mn)
       return nil if type.nil? || type.bytesize < 4
 
       # A size of 1 means a 64-bit size follows the type. A size of 0 means the box goes to the end of the file.
@@ -312,7 +325,7 @@ class ImageCommand
 
   # @return [String] The MD5 hash of the image's pixels, as a PAM file (https://netpbm.sourceforge.net/doc/pam.html). A
   #   PAM file is a header followed by the raw pixels, so the hash only depends on the pixels, not the file format or
-  #   metadata. The pixels are hashed as they're decoded, a strip of rows at a time, without writing the PAM file to disk.
+  #   metadata. The pixels are hashed as they're decoded, without writing the PAM file to disk.
   # @raise [Vips::Error] If the image can't be decoded, or its colors can't be converted.
   def self.pixel_hash(ext, file)
     img = open_image(ext, file, fail: true)
@@ -334,19 +347,39 @@ class ImageCommand
       ENDHDR
     PAM
 
-    # Hashing 16 rows at a time is 2-3x faster than hashing each chunk libvips writes (with `rawsave_target`) for images
-    # up to 4 megapixels, and no slower for bigger ones.
-    #
-    # `Region#fetch` frees each strip's buffer only when Ruby's GC runs, and the GC doesn't count the buffers, so it's
-    # run every 8 strips. Otherwise the whole image builds up in memory.
-    rows = 16
-    region = Vips::Region.new(img)
-    (0...img.height).step(rows).with_index do |top, i|
-      digest << region.fetch(0, top, img.width, [rows, img.height - top].min)
-      GC.start if i % 8 == 7
+    # libvips writes the pixels to a pipe and a thread hashes them, so the image is decoded while it's hashed. libvips
+    # holds the pipe open, so the thread stops after reading the whole image, which is 8-bit after the sRGB conversion.
+    raise Vips::Error, "unexpected pixel format: #{img.format}" if img.format != :uchar
+
+    reader, writer = IO.pipe
+    writer.nonblock = false # Ruby makes pipes non-blocking, which makes libvips fail when the pipe is full.
+
+    hasher = Thread.new do
+      # `join` raises the error instead of it being printed in the middle of the output.
+      Thread.current.report_on_exception = false
+      buffer = +""
+      remaining = img.width * img.height * img.bands
+
+      while remaining > 0
+        digest << reader.readpartial([remaining, 1 << 16].min, buffer)
+        remaining -= buffer.bytesize
+      end
+    rescue IOError => e # Includes EOFError, if the pipe closes early.
+      raise Vips::Error, e.message
+    ensure
+      # Makes libvips fail instead of blocking forever if hashing fails.
+      reader.close
     end
 
+    img.rawsave_target(Vips::Target.new_to_descriptor(writer.fileno))
+    # At most a pipe's worth of pixels is left to hash, so if the thread doesn't finish soon, libvips wrote too few.
+    raise Vips::Error, "libvips wrote fewer pixels than expected" if hasher.join(5).nil?
+
     digest.hexdigest
+  ensure
+    # Stops the thread from waiting for the rest of the image if libvips fails.
+    reader&.close
+    writer&.close
   end
 
   # Resize the image to the given width and height, and save it to the output file. The image is converted to sRGB,
