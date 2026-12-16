@@ -9,16 +9,6 @@ class PostFlagTest < ActiveSupport::TestCase
       end
     end
 
-    context "an approver" do
-      should "be able to flag an unlimited number of posts" do
-        @user = create(:approver)
-
-        assert_nothing_raised do
-          create_list(:post_flag, 6, creator: @user, status: :pending)
-        end
-      end
-    end
-
     context "a user with unlimited flags" do
       should "be able to flag an unlimited number of posts" do
         @user = create(:approver)
@@ -127,6 +117,7 @@ class PostFlagTest < ActiveSupport::TestCase
       should_not allow_value("").for(:reason)
       should_not allow_value(" ").for(:reason)
       should_not allow_value("\u200B").for(:reason)
+      should validate_length_of(:reason).is_at_most(140)
     end
 
     context "when normalizing the reason" do
