@@ -36,7 +36,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     context "index action" do
       setup do
-        mock_post_search_rankings(Date.today, [["1girl", 100], ["original", 50]])
+        mock_post_search_rankings(Time.zone.today, [["1girl", 100], ["original", 50]])
         create_list(:post, 2)
       end
 
@@ -1734,12 +1734,30 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_not_equal("z", @post.reload.rating)
       end
 
+      should "not allow parent_id values that aren't post IDs" do
+        parent = create(:post)
+        put_auth post_path(@post, format: :json), @user, params: { post: { parent_id: "#{parent.id}abc" }}
+
+        assert_response 422
+        assert_equal(["is not a valid post ID"], response.parsed_body.dig("errors", "parent_id"))
+        assert_nil(@post.reload.parent_id)
+      end
+
       should "redraw the post preview with the size and show_votes params" do
         put_auth post_path(@post, format: :js), @user, xhr: true, params: { mode: "tag-script", size: 225, show_votes: true, post: { old_tag_string: "", tag_string: "bbb" }}
 
         assert_response :success
         assert_match(/post-preview-225/, response.body)
         assert_match(/post-preview-score/, response.body)
+      end
+
+      should "show an error when a tag script has an invalid parent: metatag" do
+        put_auth post_path(@post, format: :js), @user, xhr: true, params: { mode: "tag-script", post: { old_tag_string: "", tag_string: "bbb parent:abc" }}
+
+        assert_response :success
+        assert_match(/Could not update parent \(parent:abc is not a valid post ID\)/, response.body)
+        assert_no_match(/Alpine\.morph/, response.body)
+        assert_equal("aaaa", @post.reload.tag_string)
       end
 
       should "ignore restricted params" do
@@ -1752,6 +1770,26 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         put_auth post_path(@post), @user, params: { post: { tag_string: "blah" }}
         assert_response 403
         assert_not_equal("blah", @post.reload.tag_string)
+      end
+
+      should "not allow unprivileged users to swap a post with a restricted child post" do
+        banned_child = create(:post, is_banned: true, parent: @post)
+
+        put_auth post_path(@post, format: :json), @user, params: { post: { parent_id: banned_child.id }}
+
+        assert_response 422
+        assert_nil(@post.reload.parent_id)
+        assert_equal(@post.id, banned_child.reload.parent_id)
+      end
+
+      should "allow approvers to swap a post with a restricted child post" do
+        banned_child = create(:post, is_banned: true, parent: @post)
+
+        put_auth post_path(@post, format: :json), create(:approver), params: { post: { parent_id: banned_child.id }}
+
+        assert_response :success
+        assert_equal(banned_child.id, @post.reload.parent_id)
+        assert_nil(banned_child.reload.parent_id)
       end
 
       should "not allow unprivileged users to change the parent of restricted posts with the child: metatag" do

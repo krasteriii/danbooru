@@ -54,6 +54,9 @@ class Post < ApplicationRecord
   before_validation :normalize_tags
   validate :uploader_is_not_limited, on: :create
   validate :post_is_not_allowed, on: :create
+  validate :validate_parent_metatags
+  validate :validate_parent_id
+  validate :validate_parent_swap_permission
   validate :validate_no_parent_cycles
   validate :validate_parent_depth
   validate :validate_child_count
@@ -628,12 +631,12 @@ class Post < ApplicationRecord
         in "parent", ("none" | "0")
           self.parent_id = nil
 
-        in "-parent", /^\d+$/ => new_parent_id
+        in "-parent", /\A\d+\z/ => new_parent_id
           if parent_id == new_parent_id.to_i
             self.parent_id = nil
           end
 
-        in "parent", new_parent_id
+        in "parent", /\A\d+\z/ => new_parent_id
           self.parent_id = new_parent_id
 
         in "rating", /\A([#{RATINGS.keys.join}])/o
@@ -790,21 +793,30 @@ class Post < ApplicationRecord
     # children has depth 1; a post with a parent but no children has depth 2; a post with a parent and one level of
     # children has depth 3; etc.
     def parent_hierarchy_depth
-      ancestors.size + child_height + 1
+      ancestors.size + child_height(ancestors) + 1
     end
 
     # @return [Integer] The number of levels of child posts this post has. A post with no children has height 0; a post
     # with children but no grandchildren has height 1; a post with grandchildren but no great-grandchildren has height 2; etc.
+    # The given ancestors aren't counted as children, so a child that's becoming this post's parent isn't counted twice.
     def child_height(ancestors = [])
-      if children.present? && !in?(ancestors)
-        children.map { |child| child.child_height(ancestors + [self]) }.max + 1
-      else
-        0
-      end
+      ancestors += [self]
+      (children - ancestors).map { |child| child.child_height(ancestors) + 1 }.max || 0
     end
 
+    # Recompute the flags from the children in SQL, and only write them if they changed. Skips validations and
+    # callbacks, so posts with old invalid data still get updated.
     def update_has_children_flag
-      update(has_children: children.exists?, has_active_children: children.undeleted.exists?)
+      posts = Post.arel_table
+      has_children = children.arel.exists
+      has_active_children = children.undeleted.arel.exists
+
+      Post.where(id: id)
+          .where(posts[:has_children].is_distinct_from(has_children).or(posts[:has_active_children].is_distinct_from(has_active_children)))
+          .update_all(has_children: has_children, has_active_children: has_active_children, updated_at: Time.zone.now) # rubocop:disable Rails/SkipsModelValidations
+
+      self.has_children, self.has_active_children = Post.where(id: id).pick(:has_children, :has_active_children)
+      clear_attribute_changes(%i[has_children has_active_children])
     end
 
     def update_parent_on_destroy
@@ -812,7 +824,8 @@ class Post < ApplicationRecord
     end
 
     def update_children_on_destroy
-      children.update(parent: nil)
+      # Skip validations if they fail, so children with old invalid data don't keep pointing at the deleted post.
+      children.each { |child| child.update(parent: nil) || child.save!(validate: false) }
     end
 
     def update_parent_on_save
@@ -1838,6 +1851,28 @@ class Post < ApplicationRecord
   end
 
   concerning :ValidationMethods do
+    def validate_parent_metatags
+      post_edit.invalid_parent_metatags.each do |metatag|
+        errors.add(:base, "Could not update parent (#{metatag} is not a valid post ID)")
+      end
+    end
+
+    def validate_parent_id
+      return unless parent_id_changed?
+
+      if !parent_id_before_type_cast.to_s.strip.match?(/\A\d*\z/)
+        errors.add(:parent_id, "is not a valid post ID")
+      end
+    end
+
+    # Setting a child post as the parent swaps them, which also changes the child, so the user must be able to edit it.
+    def validate_parent_swap_permission
+      return unless parent&.parent_id_changed? && CurrentUser.user.present?
+      return if Pundit.policy!(CurrentUser.user, parent).update?
+
+      errors.add(:base, "Could not set post ##{parent.id} as parent (you don't have permission to edit post ##{parent.id})")
+    end
+
     def validate_no_parent_cycles
       return unless parent_id_changed?
 

@@ -208,6 +208,30 @@ class PostTest < ActiveSupport::TestCase
         assert_equal(["post does not exist"], post.errors[:parent])
       end
 
+      should "not allow parent: values that aren't post IDs" do
+        parent = create(:post)
+        other = create(:post)
+        post = create(:post, parent: parent, tag_string: "aaa")
+
+        post.update(tag_string: "bbb parent:#{other.id}abc")
+        assert_equal(["Could not update parent (parent:#{other.id}abc is not a valid post ID)"], post.errors[:base])
+
+        post.update(tag_string: "bbb parent:abc -parent:def")
+        assert_equal(["Could not update parent (parent:abc is not a valid post ID)", "Could not update parent (-parent:def is not a valid post ID)"], post.errors[:base])
+
+        assert_equal(parent.id, post.reload.parent_id)
+        assert_equal("aaa", post.tag_string)
+      end
+
+      should "ignore an empty parent: metatag" do
+        parent = create(:post)
+        post = create(:post, parent: parent, tag_string: "aaa")
+
+        assert_equal(true, post.update(tag_string: "bbb parent:"))
+        assert_equal("bbb", post.reload.tag_string)
+        assert_equal(parent.id, post.parent_id)
+      end
+
       should "not allow a post to be its own parent" do
         post = create(:post)
         post.update(parent_id: post.id)
@@ -276,6 +300,44 @@ class PostTest < ActiveSupport::TestCase
         assert_equal(posts[1..4], posts.first.reload.ancestors)
       end
 
+      should "not allow swapping with a child post the user can't edit" do
+        parent = create(:post)
+        child = create(:post, parent: parent, is_banned: true)
+
+        as(create(:member_user)) do
+          parent.update(parent: child)
+        end
+
+        assert_equal(["Could not set post ##{child.id} as parent (you don't have permission to edit post ##{child.id})"], parent.errors[:base])
+        assert_nil(parent.reload.parent_id)
+        assert_equal(parent.id, child.reload.parent_id)
+      end
+
+      should "not allow breaking an existing parent loop with a post the user can't edit" do
+        p1 = create(:post)
+        p2 = create(:post, parent: p1, is_banned: true)
+
+        # Simulate a race condition where two posts end up with each other as parent (see issue #6324).
+        p1.update_column(:parent_id, p2.id) # rubocop:disable Rails/SkipsModelValidations
+
+        as(create(:member_user)) do
+          assert_equal(false, Post.find(p1.id).update(parent_id: p2.id))
+        end
+
+        assert_equal(p1.id, p2.reload.parent_id)
+      end
+
+      should "not count the new parent as a child when swapping posts in a 4 level deep chain" do
+        p1 = create(:post)
+        p2 = create(:post, parent: p1)
+        p3 = create(:post, parent: p2)
+        create(:post, parent: p3)
+
+        assert_equal(true, Post.find(p1.id).update(parent: p2))
+        assert_equal(p2.id, p1.reload.parent_id)
+        assert_nil(p2.reload.parent_id)
+      end
+
       should "not allow parent-child relationships more than 4 levels deep" do
         p1 = create(:post, parent: nil)
         p2 = create(:post, parent: p1)
@@ -318,6 +380,15 @@ class PostTest < ActiveSupport::TestCase
         assert_equal(true, p2.has_children?)
       end
 
+      should "update the has_children flag on a parent that fails validation" do
+        parent = create(:post)
+        parent.update_column(:source, "x" * 1201) # rubocop:disable Rails/SkipsModelValidations
+        create(:post, parent: parent)
+
+        assert_equal(true, parent.reload.has_children?)
+        assert_equal(true, parent.has_active_children?)
+      end
+
       should "swap the parent and child when setting the parent to the child" do
         parent = create(:post)
         child = create(:post, parent: parent)
@@ -350,6 +421,16 @@ class PostTest < ActiveSupport::TestCase
       end
 
       context "one child" do
+        should "clear the parent of children that fail validation" do
+          p1 = create(:post_with_file)
+          c1 = create(:post, parent: p1)
+          c1.update_column(:source, "x" * 1201) # rubocop:disable Rails/SkipsModelValidations
+          p1.expunge!
+
+          assert_nil(c1.reload.parent_id)
+          assert_nil(c1.versions.last.parent_id)
+        end
+
         should "remove the parent of that child" do
           p1 = create(:post_with_file)
           c1 = create(:post, parent_id: p1.id)
