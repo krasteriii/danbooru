@@ -7052,6 +7052,8 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20261216120000'),
+('20261216000002'),
+('20261216000001'),
 ('20261212180000'),
 ('20261212120000'),
 ('20261212000004'),

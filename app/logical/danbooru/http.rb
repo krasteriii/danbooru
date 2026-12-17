@@ -56,6 +56,7 @@ module Danbooru
       FileTooLargeError => 595,
       HTTP::Redirector::TooManyRedirectsError => 596,
       Danbooru::Http::Redirector::CrossOriginRedirectError => 596,
+      Danbooru::Http::Redirector::ProhibitedRedirectError => 596,
       HTTP::TimeoutError => 597,
       HTTP::ConnectionError => 598,
       Resolv::ResolvError => 598,
@@ -163,8 +164,11 @@ module Danbooru
       parsed_request(:post, url, **options)
     end
 
-    def follow(max_redirects: MAX_REDIRECTS)
-      use(redirector: { max_redirects: })
+    # @param max_redirects [Integer] The maximum number of redirects to follow.
+    # @param allow [Proc, nil] Called with the old and new URL of each redirect. Returns false to not follow it.
+    # @return [Danbooru::Http] A new HTTP client that follows redirects.
+    def follow(max_redirects: MAX_REDIRECTS, allow: nil)
+      use(redirector: { max_redirects:, allow: })
     end
 
     def no_follow
@@ -211,9 +215,11 @@ module Danbooru
     # @param key [String, Proc] The cache key to use. If a Proc, it will be called with the request as an argument.
     # @param if [Proc] A condition to check before caching the response. If it returns false, the response won't be
     #   cached. By default, only 2xx and 3xx responses are cached, so errors like 403s and 429s aren't.
+    # @param race_condition_ttl [Integer] How long to keep serving the expired response to other requests while one
+    #   request refetches it.
     # @return [Danbooru::Http] A new HTTP client with caching enabled.
-    def cache(expires_in, key: nil, if: nil)
-      use(cache: { expires_in: expires_in, key: key, if: binding.local_variable_get(:if) })
+    def cache(expires_in, key: nil, if: nil, race_condition_ttl: nil)
+      use(cache: { expires_in: expires_in, key: key, if: binding.local_variable_get(:if), race_condition_ttl: race_condition_ttl })
     end
 
     def proxy(url: Danbooru.config.http_proxy)

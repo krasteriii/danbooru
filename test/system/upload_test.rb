@@ -44,6 +44,21 @@ class UploadsSystemTest < ApplicationSystemTestCase
       end
     end
 
+    should "fetch the source data for an upload from a custom domain" do
+      upload = create(:completed_source_upload, uploader: @user, upload_media_assets: [build(
+        :upload_media_asset,
+        source_url: "https://blog.kakaocdn.net/dn/S2xgM/btsdPLPqB9a/dE5Z7C9TuybOkAUOL0btf0/img.jpg",
+        page_url: "https://panchokworkshop.com/520",
+        status: "active",
+      )])
+
+      visit upload_path(upload)
+      click_link "Source"
+
+      assert_selector ".source-data", text: "거친펜촉", wait: 30
+      assert_field "Original title", with: "202110 Mask"
+    end
+
     context "when creating the upload fails without an error message" do
       should "show an error if the server can't be reached" do
         stub_browser_request("**/uploads.json", &:abort)

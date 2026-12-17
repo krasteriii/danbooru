@@ -32,6 +32,117 @@ class SourcesControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
       end
 
+      should "not send requests to unknown sites" do
+        get_auth source_path, @user, params: { url: "https://panchokworkshop.com/520", format: "json" }
+
+        assert_response :success
+        assert_equal(["https://panchokworkshop.com/520"], response.parsed_body["image_urls"])
+        assert_nil(response.parsed_body.dig("artist", "display_name"))
+      end
+
+      should "not follow redirects to unknown sites" do
+        # https://artgerm.myportfolio.com/dc-comics-b -> https://artgerm.com/dc-comics-b
+        get_auth source_path, @user, params: { url: "https://artgerm.myportfolio.com/dc-comics-b", format: "json" }
+
+        assert_response :success
+        assert_equal([], response.parsed_body["image_urls"])
+        assert_nil(response.parsed_body.dig("artist", "display_name"))
+      end
+
+      context "for the source of an upload" do
+        setup do
+          @url = "https://panchokworkshop.com/520"
+          @upload_media_asset = create(:upload_media_asset, source_url: "https://blog.kakaocdn.net/dn/S2xgM/btsdPLPqB9a/dE5Z7C9TuybOkAUOL0btf0/img.jpg", page_url: @url)
+          @uploader = @upload_media_asset.upload.uploader
+        end
+
+        should "allow unknown sites for the uploader" do
+          get_auth source_path, @uploader, params: { url: @url, upload_media_asset_id: @upload_media_asset.id, format: "json" }
+
+          assert_response :success
+          assert_equal("거친펜촉", response.parsed_body.dig("artist", "display_name"))
+          assert_equal("202110 Mask", response.parsed_body.dig("artist_commentary", "title"))
+        end
+
+        should "not allow other users to use the upload" do
+          get_auth source_path, @user, params: { url: @url, upload_media_asset_id: @upload_media_asset.id, format: "json" }
+
+          assert_response 404
+        end
+
+        should "not allow unknown sites for a different URL" do
+          get_auth source_path, @uploader, params: { url: "https://panchokworkshop.com/519", upload_media_asset_id: @upload_media_asset.id, format: "json" }
+
+          assert_response :success
+          assert_equal(["https://panchokworkshop.com/519"], response.parsed_body["image_urls"])
+          assert_nil(response.parsed_body.dig("artist", "display_name"))
+        end
+
+        should "not allow unknown sites with a different referer" do
+          get_auth source_path, @uploader, params: { url: @url, ref: "https://panchokworkshop.com/519", upload_media_asset_id: @upload_media_asset.id, format: "json" }
+
+          assert_response :success
+          assert_equal([@url], response.parsed_body["image_urls"])
+          assert_nil(response.parsed_body.dig("artist", "display_name"))
+        end
+
+        should "return 404 for an upload that doesn't exist" do
+          get_auth source_path, @uploader, params: { url: @url, upload_media_asset_id: "0", format: "json" }
+          assert_response 404
+
+          get_auth source_path, @uploader, params: { url: @url, upload_media_asset_id: ["1"], format: "json" }
+          assert_response 404
+        end
+      end
+
+      context "for the source of a post" do
+        setup do
+          @url = "https://panchokworkshop.com/520"
+          @post = create(:post, source: @url)
+        end
+
+        should "allow unknown sites" do
+          get_auth source_path, @user, params: { url: @url, post_id: @post.id, format: "json" }
+
+          assert_response :success
+          assert_equal("거친펜촉", response.parsed_body.dig("artist", "display_name"))
+          assert_equal("202110 Mask", response.parsed_body.dig("artist_commentary", "title"))
+        end
+
+        should "not allow unknown sites for a different URL" do
+          get_auth source_path, @user, params: { url: "https://panchokworkshop.com/519", post_id: @post.id, format: "json" }
+
+          assert_response :success
+          assert_equal(["https://panchokworkshop.com/519"], response.parsed_body["image_urls"])
+          assert_nil(response.parsed_body.dig("artist", "display_name"))
+        end
+
+        should "not allow unknown sites with a different referer" do
+          get_auth source_path, @user, params: { url: @url, ref: "https://panchokworkshop.com/519", post_id: @post.id, format: "json" }
+
+          assert_response :success
+          assert_equal([@url], response.parsed_body["image_urls"])
+          assert_nil(response.parsed_body.dig("artist", "display_name"))
+        end
+
+        should "not allow unknown sites if the user can't see the post" do
+          @post.update_columns(is_banned: true)
+          get_auth source_path, @user, params: { url: @url, post_id: @post.id, format: "json" }
+
+          assert_response :success
+          assert_equal([@url], response.parsed_body["image_urls"])
+          assert_nil(response.parsed_body.dig("artist", "display_name"))
+        end
+
+        should "return 404 for a post that doesn't exist" do
+          get_auth source_path, @user, params: { url: @url, post_id: "0", format: "json" }
+          assert_response 404
+
+          get_auth source_path, @user, params: { url: @url, post_id: [@post.id], format: "json" }
+          assert_response 404
+        end
+      end
+
       should "work for a HTML response without a URL" do
         get_auth source_path, @user
 

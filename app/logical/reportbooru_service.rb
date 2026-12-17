@@ -53,7 +53,7 @@ class ReportbooruService
     request("#{reportbooru_server}/post_views/rank?date=#{date}", expires_in)
   end
 
-  def popular_searches(date, limit: 100, expires_in: 1.hour)
+  def popular_searches(date, limit: 100, expires_in: 5.minutes)
     ranking = post_search_rankings(date, expires_in: expires_in)
     ranking = post_search_rankings(date.yesterday, expires_in: expires_in) if ranking.blank?
     ranking.take(limit).map(&:first)
@@ -74,7 +74,7 @@ class ReportbooruService
   def request(url, expires_in)
     return [] unless enabled?
 
-    response = http.cache(expires_in).get(url)
+    response = http.cache(expires_in, race_condition_ttl: 10.seconds).get(url)
     return [] if response.status != 200
 
     json = response.to_s.force_encoding("utf-8").parse_json

@@ -305,6 +305,19 @@ class DanbooruHttpTest < ActiveSupport::TestCase
         end
       end
 
+      should "only follow redirects that are allowed" do
+        with_redirect_server do |port|
+          http = Danbooru::Http.new.follow(allow: ->(from, to) { from.host == to.host })
+          allowed = Danbooru::URL.escape("http://127.0.0.1:#{port}/headers")
+          prohibited = Danbooru::URL.escape("http://localhost:#{port}/headers")
+          bounce = Danbooru::URL.escape("http://127.0.0.1:#{port}/redirect?to=#{prohibited}")
+
+          assert_equal(200, http.get("http://127.0.0.1:#{port}/redirect?to=#{allowed}").status)
+          assert_equal(596, http.get("http://127.0.0.1:#{port}/redirect?to=#{prohibited}").status)
+          assert_equal(596, http.get("http://127.0.0.1:#{port}/redirect?to=#{bounce}").status)
+        end
+      end
+
       should "resolve relative redirects against the previous redirect's host" do
         with_redirect_server do |port|
           bounce = Danbooru::URL.escape("http://localhost:#{port}/redirect?to=/headers")
@@ -434,6 +447,30 @@ class DanbooruHttpTest < ActiveSupport::TestCase
         assert_equal(429, http.get(httpbin_url("uuid")).status)
         assert_equal(200, http.get(httpbin_url("uuid")).status)
         assert_equal(200, http.get(httpbin_url("uuid")).status)
+      end
+
+      should "return the stale response to other requests while the expired response is refetched" do
+        response1 = ::HTTP::Response.new(status: 200, version: "1.1", body: "1", request: nil)
+        response2 = ::HTTP::Response.new(status: 200, version: "1.1", body: "2", request: nil)
+        http = Danbooru::Http.cache(1.minute, key: "race-condition-test", race_condition_ttl: 10.seconds)
+
+        HTTP::Client.any_instance.stubs(:perform).returns(response1)
+        assert_equal("1", http.get(httpbin_url("uuid")).to_s)
+
+        travel(61.seconds) do
+          nested_response = nil
+          nested = false
+          HTTP::Client.any_instance.stubs(:perform).with do
+            if !nested
+              nested = true
+              nested_response = http.get(httpbin_url("uuid")).to_s
+            end
+            true
+          end.returns(response2)
+
+          assert_equal("2", http.get(httpbin_url("uuid")).to_s)
+          assert_equal("1", nested_response)
+        end
       end
 
       should "cache 3xx responses" do
