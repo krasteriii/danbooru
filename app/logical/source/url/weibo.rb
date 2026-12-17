@@ -13,9 +13,9 @@ class Source::URL::Weibo < Source::URL
 
   extractors { [Source::Extractor::Weibo, Source::Extractor::URLShortener] }
 
-  RESERVED_USERNAMES = %w[ajax detail home hot n p profile sinaurl status tv u]
+  RESERVED_USERNAMES = %w[ajax detail home hot n newlogin p profile search share show sinaurl sorry status ttarticle tv u visitor]
 
-  attr_reader :full_image_url, :artist_short_id, :artist_long_id, :illust_long_id, :illust_base62_id, :display_name, :username, :redirect_url, :redirect_id
+  attr_reader :full_image_url, :artist_short_id, :artist_long_id, :illust_long_id, :illust_base62_id, :display_name, :username, :redirect_url, :redirect_id #: String?
 
   def self.match?(url)
     url.domain.in?(%w[weibo.com weibo.cn sinaimg.cn weibocdn.com t.cn])
@@ -97,7 +97,7 @@ class Source::URL::Weibo < Source::URL
     # https://www.weibo.com/endlessnsmt (short id: https://www.weibo.com/u/1879370780)
     # https://www.weibo.cn/endlessnsmt
     # https://www.weibo.com/lvxiuzi0/home
-    in _, ("weibo.com" | "weibo.cn"), /^\w+$/ => username, *rest unless username.downcase.in?(RESERVED_USERNAMES)
+    in (nil | "www" | "m" | "tw"), ("weibo.com" | "weibo.cn"), /\A\w+\z/ => username, *rest unless username.downcase.in?(RESERVED_USERNAMES)
       @username = username
 
     # https://weibo.cn/sinaurl?u=https%3A%2F%2Fwww.google.com
@@ -138,11 +138,11 @@ class Source::URL::Weibo < Source::URL
     profile_url? && username.blank? && display_name.blank?
   end
 
-  def illust_id
+  def illust_id #: String?
     illust_long_id || illust_base62_id
   end
 
-  def mobile_url
+  def mobile_url #: String?
     if @illust_long_id.present?
       "https://m.weibo.cn/detail/#{@illust_long_id}"
     elsif @illust_base62_id.present?

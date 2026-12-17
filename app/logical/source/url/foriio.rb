@@ -5,7 +5,7 @@ class Source::URL::Foriio < Source::URL
 
   RESERVED_USERNAMES = %w[about benefits business company contests discover embeded keywords legal pro works]
 
-  attr_reader :username, :work_id, :signed_ref, :file, :image_id
+  attr_reader :username, :work_id, :signed_ref, :file, :image_id #: String?
 
   def self.match?(url)
     url.domain.in?(%w[foriio.com fori.io]) ||
@@ -47,14 +47,14 @@ class Source::URL::Foriio < Source::URL
       @work_id = work_id
 
     # https://www.foriio.com/Gldnxpuff/wk_AZvoPMeMrrjD3vADRdbO7ERFLRigKXSawFcEERoBP68duQUftQ
-    in _, _, username, /\Awk_/ => signed_ref unless username.downcase.in?(RESERVED_USERNAMES)
+    in (nil | "www"), ("foriio.com" | "fori.io"), /\A[\w-]+\z/ => username, /\Awk_[\w-]+\z/ => signed_ref unless username.downcase.in?(RESERVED_USERNAMES)
       @username = username
       @signed_ref = signed_ref
 
     # https://fori.io/comori22
     # https://www.foriio.com/comori22
     # https://www.foriio.com/comori22/categories/Illustration
-    in _, _, username, *rest unless username.downcase.in?(RESERVED_USERNAMES)
+    in (nil | "www"), ("foriio.com" | "fori.io"), /\A[\w-]+\z/ => username, *rest unless username.downcase.in?(RESERVED_USERNAMES)
       @username = username
 
     # https://foriio-og-images.s3.ap-northeast-1.amazonaws.com/407656ab2d5c71a1d3b5745bcce16544
@@ -65,7 +65,7 @@ class Source::URL::Foriio < Source::URL
     end
   end
 
-  def full_image_url
+  def full_image_url #: String?
     if image_id.present?
       "https://img.foriio.com/images/r/#{image_id}?w=10000&fit=max"
     elsif file.present?
@@ -74,7 +74,7 @@ class Source::URL::Foriio < Source::URL
   end
 
   def image_url?
-    host == "img.foriio.com" || domain.in?(%w[imgix.net amazonaws.com cloudfront.net])
+    host.in?(%w[img.foriio.com imgx.foriio.com]) || domain.in?(%w[imgix.net amazonaws.com cloudfront.net])
   end
 
   def page_url

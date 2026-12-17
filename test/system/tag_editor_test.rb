@@ -93,6 +93,14 @@ class TagEditorSystemTest < ApplicationSystemTestCase
         assert_selector ".tag-count", exact_text: "3 / 20 tags"
       end
 
+      should "not add a related tag to the tag box when it's alt+clicked" do
+        # Cancel the click after our click handler runs, since browsers do different things with alt+clicks.
+        page.execute_script("window.addEventListener('click', e => e.preventDefault())")
+        find("#related-tags-container .frequent-related-tags-column a[data-tag-name='solo']").click(:alt)
+
+        assert_equal %w[1girl touhou], find_field("post_tag_string").value.split.sort
+      end
+
       should "leave the caret at the end of the tag box when a related tag is clicked" do
         page.execute_script("document.querySelector('#post_tag_string').setSelectionRange(0, 0)")
         find("#related-tags-container .frequent-related-tags-column a[data-tag-name='solo']").click
@@ -152,6 +160,47 @@ class TagEditorSystemTest < ApplicationSystemTestCase
 
         find(".general-related-tags-column .related-tags-header").click
         assert_visible ".general-related-tags-column .related-tags-body"
+      end
+
+      should "not reload the related tags when they're expanded again for the same tag" do
+        create_list(:post, 2, tag_string: "1girl solo", source: "")
+        fill_in "post_tag_string", with: "1girl"
+        find(".related-tags-current-tag").click
+        within(".general-related-tags-column") { click_link "General" }
+
+        find(".general-related-tags-column .related-tags-header").click
+        find(".general-related-tags-column .related-tags-header").click
+
+        assert_selector ".general-related-tags-column .spinner-icon.invisible", visible: :all
+        assert_selector ".general-related-tags-column a.tab.active-tab", exact_text: "General"
+      end
+
+      should "reload the related tags when they're expanded again for a different tag" do
+        create_list(:post, 2, tag_string: "1girl solo", source: "")
+        create_list(:post, 2, tag_string: "touhou chen", source: "")
+        fill_in "post_tag_string", with: "1girl"
+        find(".related-tags-current-tag").click
+        assert_selector ".general-related-tags-column a[data-tag-name='solo']"
+
+        find(".general-related-tags-column .related-tags-header").click
+        fill_in "post_tag_string", with: "touhou"
+        find(".general-related-tags-column .related-tags-header").click
+
+        assert_selector ".general-related-tags-column a[data-tag-name='chen']"
+      end
+
+      should "show an error notice and stop the spinner when loading the related tags fails" do
+        page.driver.with_playwright_page do |playwright_page|
+          playwright_page.route("**/related_tag.js?query=*", lambda do |route, _request|
+            route.fulfill(status: 500, contentType: "text/html", body: "Server error")
+          end)
+        end
+
+        fill_in "post_tag_string", with: "1girl"
+        find(".related-tags-current-tag").click
+
+        assert_notice "Error loading the related tags."
+        assert_selector ".general-related-tags-column .spinner-icon.invisible", visible: :all
       end
 
       should "not follow the related tags header link when clicked" do

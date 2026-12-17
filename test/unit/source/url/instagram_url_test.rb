@@ -88,6 +88,10 @@ module Source::Tests::URL
       profile_url: nil,
     )
 
+    should parse_url("https://www.instagram.com/s/aGlnaGxpZ2h0OjE3ODk1NDg1MjAxMTA0MDU0").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/S/aGlnaGxpZ2h0OjE3ODk1NDg1MjAxMTA0MDU0").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/share/p/BAJ1b2c3d4").into(username: nil, profile_url: nil)
+
     should parse_url("https://www.instagram.com/p/a.b/").into(page_url: nil)
     should parse_url("https://www.instagram.com/uid/abc").into(profile_url: nil)
 
@@ -96,5 +100,23 @@ module Source::Tests::URL
     should "not match fbcdn.net URLs without a subdomain" do
       assert_equal(false, Source::URL::Instagram.match?(Danbooru::URL.parse("https://fbcdn.net/x.jpg")))
     end
+
+    should parse_url("https://help.instagram.com/477434105621119").into(username: nil, profile_url: nil)
+    should parse_url("https://about.instagram.com/blog").into(username: nil, profile_url: nil)
+    should parse_url("https://instagram.com/itomugi").into(username: "itomugi", profile_url: "https://www.instagram.com/itomugi/")
+    should parse_url("https://m.instagram.com/itomugi").into(username: "itomugi", profile_url: "https://www.instagram.com/itomugi/")
+
+    should parse_url("https://www.instagram.com/@itomugi/").into(profile_url: "https://www.instagram.com/itomugi/")
+    should parse_url("https://www.instagram.com/@peachmomoko60/p/CyyRYaBxp25/").into(page_url: "https://www.instagram.com/p/CyyRYaBxp25/", profile_url: "https://www.instagram.com/peachmomoko60/")
+    should parse_url("https://www.instagram.com/stories/@itomugi/").into(profile_url: "https://www.instagram.com/itomugi/")
+    should parse_url("https://www.instagram.com/stories/@artgerm/4020743644683831577/").into(page_url: "https://www.instagram.com/stories/artgerm/4020743644683831577/", profile_url: "https://www.instagram.com/artgerm/")
+    should parse_url("https://instagr.am/@Zurasuta").into(profile_url: "https://www.instagram.com/Zurasuta/")
+
+    should parse_url("https://www.instagram.com/Adam%20kang%20art/").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/..%2Ffoo").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/@../").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/stories/foo%3F/").into(username: nil, profile_url: nil)
+    should parse_url("https://instagr.am/foo%FF").into(username: nil, profile_url: nil)
+    should parse_url("https://www.instagram.com/foo%3F/p/CyyRYaBxp25/").into(username: nil, page_url: "https://www.instagram.com/p/CyyRYaBxp25/", profile_url: nil)
   end
 end

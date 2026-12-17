@@ -29,6 +29,16 @@ module SystemTestHelper
     page.document.synchronize { token.value.present? or raise Capybara::ExpectationNotMet, "The captcha wasn't solved" }
   end
 
+  # Intercept the browser's requests to a URL, and return a fake response instead of sending them to the server.
+  # @param url [String] a glob matching the full URL, e.g. "**/uploads.json".
+  # @param times [Integer, nil] how many requests to intercept before letting the rest through, or nil for all of them.
+  # @param response [Hash] the response to return, e.g. `status: 500, body: ""`.
+  # @yieldparam route [Playwright::Route] the request, to `abort`, `continue`, or `fulfill` yourself instead.
+  def stub_browser_request(url, times: nil, **response)
+    handler = ->(route, _request) { block_given? ? yield(route) : route.fulfill(**response) }
+    page.driver.with_playwright_page { |playwright_page| playwright_page.route(url, handler, times: times) }
+  end
+
   # Record Content-Security-Policy violations on every page visited after this. Call this before `visit`.
   def record_csp_violations
     page.driver.with_playwright_page do |playwright_page|
@@ -67,28 +77,6 @@ module SystemTestHelper
     else
       assert_selector "#notice span.prose", text: text, exact_text: true
     end
-  end
-
-  # @param name [String] the username.
-  # @param password [String] the password.
-  def signup(name, password: "password")
-    visit new_user_path
-    fill_in "Username", with: name
-    fill_in "Password", with: password
-    fill_in "Confirm password", with: password
-    click_button "Sign up"
-
-    assert_no_link "Login"
-  end
-
-  # @param user [User] the user to log in as, or a fresh one if omitted.
-  def signin(user = create(:user))
-    visit new_session_path
-    fill_in "Name", with: user.name
-    fill_in "Password", with: user.password
-    click_button "Login"
-
-    assert_no_link "Login"
   end
 
   # Log in as the given user, without going through the login form.

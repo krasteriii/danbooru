@@ -6,7 +6,7 @@ class Source::URL::Picdig < Source::URL
 
   RESERVED_NAMES = %w[api articles images my privacy-policy projects terms]
 
-  attr_reader :username, :account_id, :user_id, :project_id, :image_id
+  attr_reader :username, :account_id, :user_id, :project_id, :image_id #: String?
 
   def self.match?(url)
     url.domain == "picdig.net"
@@ -28,7 +28,7 @@ class Source::URL::Picdig < Source::URL
       @image_id = $1
 
     # https://picdig.net/supercanoyan/projects/71c55605-3eca-4660-991c-ee24b9a7b684
-    in _, username, "projects", /^[0-9a-f-]{36}$/ => project_id
+    in _, /\A[\w-]+\z/ => username, "projects", /\A[0-9a-f-]{36}\z/ => project_id unless username.downcase.in?(RESERVED_NAMES)
       @username = username
       @project_id = project_id
 
@@ -36,7 +36,7 @@ class Source::URL::Picdig < Source::URL
     # https://picdig.net/supercanoyan/profile
     # https://picdig.net/supercanoyan/collections
     # https://picdig.net/supercanoyan/articles
-    in _, username, *rest unless username in RESERVED_NAMES
+    in _, /\A[\w-]+\z/ => username, *rest unless username.downcase.in?(RESERVED_NAMES)
       @username = username
 
     else
@@ -56,7 +56,7 @@ class Source::URL::Picdig < Source::URL
     "https://picdig.net/#{username}/portfolio" if username.present?
   end
 
-  def api_page_url
+  def api_page_url #: String?
     "https://picdig.net/api/users/#{username}/projects/#{project_id}" if username.present? && project_id.present?
   end
 end

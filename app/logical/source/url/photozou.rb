@@ -3,7 +3,7 @@
 class Source::URL::Photozou < Source::URL
   site "Photozou", url: "https://photozou.jp"
 
-  attr_reader :user_id, :work_id
+  attr_reader :user_id, :work_id #: String?
 
   def self.match?(url)
     url.domain == "photozou.jp"
@@ -16,6 +16,11 @@ class Source::URL::Photozou < Source::URL
     in _, "photozou.jp", "pub", /^\d+$/, user_id, "photo", /^(\d+)/
       @user_id = user_id
       @work_id = Regexp.last_match(1)
+
+    # https://photozou.jp/photo/show/1986212/118493247
+    in nil, "photozou.jp", "photo", "show", /\A\d+\z/ => user_id, /\A\d+\z/ => work_id
+      @user_id = user_id
+      @work_id = work_id
 
     # http://photozou.jp/photo/top/941038
     else

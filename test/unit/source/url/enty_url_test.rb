@@ -22,5 +22,24 @@ module Source::Tests::URL
     end
 
     should parse_url("https://img01.enty.jp/uploads/post/thumbnail/141598/post_show_b6c7d85c-b63c-4950-9152-e4bf30678022.png").into(site_name: "Enty")
+
+    should parse_url("https://enty.jp/kouyoumatsunaga").into(username: "kouyoumatsunaga", profile_url: "https://enty.jp/kouyoumatsunaga")
+    should parse_url("https://enty.jp/en/kouyoumatsunaga").into(username: "kouyoumatsunaga", profile_url: "https://enty.jp/kouyoumatsunaga")
+    should parse_url("https://enty.jp/ranking").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/Ranking").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/en/ranking").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/en").into(username: nil, profile_url: nil)
+
+    should parse_url("https://enty.jp/ja").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/ja/kouyoumatsunaga").into(username: "kouyoumatsunaga", profile_url: "https://enty.jp/kouyoumatsunaga")
+    should parse_url("https://www.enty.jp/kouyoumatsunaga").into(username: "kouyoumatsunaga", profile_url: "https://enty.jp/kouyoumatsunaga")
+    should parse_url("https://enty.jp/uploads").into(username: nil, profile_url: nil)
+    should parse_url("https://img01.enty.jp/foo").into(username: nil, profile_url: nil)
+
+    should parse_url("https://enty.jp/v-mag").into(username: "v-mag", profile_url: "https://enty.jp/v-mag")
+    should parse_url("https://enty.jp/foo%3F").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/en/..%2Ffoo").into(username: nil, profile_url: nil)
+    should parse_url("https://enty.jp/posts/new").into(page_url: nil, bad_source?: true)
+    should parse_url("https://enty.jp/ja/posts/new").into(page_url: nil, bad_source?: true)
   end
 end

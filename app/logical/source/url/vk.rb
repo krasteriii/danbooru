@@ -5,11 +5,11 @@ class Source::URL::Vk < Source::URL
 
   extractors { [Source::Extractor::Vk, Source::Extractor::URLShortener] }
 
-  RESERVED_USERNAMES = %w[about audio away.php blog clips games groups feed jobs join legal login mobile products technology services terms video]
+  RESERVED_USERNAMES = %w[about audio away.php blog clips games groups feed im jobs join legal login mobile products search technology services terms video]
   PAGE_TYPES = %w[album albums audio audios board clip club doc docs event id market page photo photos post product public topic uslugi video videos wall wpt]
   ID_REGEX = /\A(#{Regexp.union(PAGE_TYPES)})(-?\d+)(?:_(\d+))?\z/ # wall-111670353_64474
 
-  attr_reader :full_image_url, :username, :page_type, :id, :owner_id, :item_id, :parent_id, :parent_owner_id, :parent_item_id, :article_slug, :doc_hash, :redirect_url
+  attr_reader :full_image_url, :username, :page_type, :id, :owner_id, :item_id, :parent_id, :parent_owner_id, :parent_item_id, :article_slug, :doc_hash, :redirect_url #: String?
 
   def self.match?(url)
     url.domain.in?(%w[vk.com vk.cc vk.me vk.ru vk.team vk.company vkontakte.ru mvk.com userapi.com])
@@ -50,8 +50,11 @@ class Source::URL::Vk < Source::URL
     # https://vk.com/the.dark.mangaka?z=video-162468097_456239018%2Fvideos-162468097%2Fpl_-162468097_-2
     # https://vk.com/wall-143305139_11128?z=photo-143305139_457245182%2Fwall-143305139_11133
     # https://vk.ru/album455763461_00?z=photo455763461_457250373%2Falbum455763461_00
-    in _, "vk.com" | "vk.ru" | "vkontakte.ru", id if params[:z].present?
-      @username = id unless id.match?(ID_REGEX)
+    # https://vk.com/?z=photo-143305139_457245182/wall-143305139_11133
+    in _, "vk.com" | "vk.ru" | "vkontakte.ru", *ids if params[:z].present? && ids.size <= 1
+      # "@sgips-tri-istorii-o-lovce" => "sgips"
+      name = ids.first.to_s[/\A@([a-zA-Z0-9_.]+)(?:-.+)?\z/, 1] || ids.first.to_s[/\A[a-zA-Z0-9_.]+\z/]
+      @username = name unless name.nil? || name.match?(ID_REGEX) || name.downcase.in?(RESERVED_USERNAMES)
 
       # https://vk.com/wall-143305139_11128?z=photo-143305139_457245182%2Fwall-143305139_11133
       if params[:z].include?("/")
@@ -120,6 +123,10 @@ class Source::URL::Vk < Source::URL
       @username = username
       @id, @page_type, @owner_id, @item_id = parse_id(params[:w]) if params[:w].present?
 
+    # https://vk.com/feed?w=wall-185765571_2636
+    in _, "vk.com" | "vk.ru" | "vkontakte.ru", *_rest if params[:w].present?
+      @id, @page_type, @owner_id, @item_id = parse_id(params[:w])
+
     # https://vk.com/feed?section=search&q=%23Pixelart
     # https://vk.com/video?section=tagged&id=46468795637
     # http://vk.com/video?gid=41589556
@@ -135,15 +142,16 @@ class Source::URL::Vk < Source::URL
     redirect_url.present? ? Source::Extractor::URLShortener : Source::Extractor::Vk
   end
 
+  #: (String id) -> Array[String?]
   def parse_id(id)
     id.match(ID_REGEX).to_a
   end
 
-  def wall_id
+  def wall_id #: String?
     owner_id if page_type == "wall"
   end
 
-  def mobile_url
+  def mobile_url #: String?
     if id.present? && parent_id.present?
       "https://m.vk.com/#{id}?list=#{parent_id}"
     elsif id.present? && doc_hash.present?

@@ -43,6 +43,8 @@ module Source::Tests::URL
 
     should parse_url("https://sun9-69.userapi.com/impg/VJBWV0vYZJLRhFBkQxaVtVo9_givXP6BycJJow/RBoOQ0nHMNc.jpg?size=1200x1600&quality=96&sign=73e562b2f74629cba714f7a348d0e815&type=album").into(site_name: "Vk")
     should parse_url("https://vk.ru/album455763461_00?z=photo455763461_457250373%2Falbum455763461_00").into(page_url: "https://vk.com/?z=photo455763461_457250373/album455763461_00")
+    should parse_url("https://vk.com/?z=photo455763461_457250373/album455763461_00").into(page_url: "https://vk.com/?z=photo455763461_457250373/album455763461_00", profile_url: "https://vk.com/wall455763461", bad_source?: false)
+    should parse_url("https://vk.com/?z=photo-143305139_457245182%2Fwall-143305139_11133").into(page_url: "https://vk.com/?z=photo-143305139_457245182/wall-143305139_11133", bad_source?: false)
     should parse_url("https://vk.ru/wall-185765571_2635").into(page_url: "https://vk.com/wall-185765571_2635")
     should parse_url("https://vk.com/club111670353").into(profile_url: "https://vk.com/wall-111670353")
     should parse_url("https://vk.com/public111347180").into(profile_url: "https://vk.com/wall-111347180")
@@ -54,6 +56,8 @@ module Source::Tests::URL
 
     context "Malformed URLs" do
       should parse_url("https://vk.com/sgips?z=photo-1_2%2F").into(page_url: "https://vk.com/photo-1_2")
+      should parse_url("https://vk.com/?z=foo").into(page_url: nil, profile_url: nil, bad_source?: true)
+      should parse_url("https://vk.com/?z=%2F").into(page_url: nil, profile_url: nil, bad_source?: true)
       should parse_url("https://vk.com/sgips?z=%2F").into(page_url: nil, profile_url: "https://vk.com/sgips")
       should parse_url("https://vk.com/sgips?z=foo%0Aphoto-1_2").into(page_url: nil)
       should parse_url("https://vk.com/photo-1_2?list=foo%0Aalbum-3_4").into(page_url: "https://vk.com/photo-1_2")
@@ -71,5 +75,17 @@ module Source::Tests::URL
     should parse_url("https://vk.com/photos123").into(username: nil, profile_url: "https://vk.com/wall123")
     should parse_url("https://vk.com/docs123").into(username: nil, profile_url: "https://vk.com/wall123")
     should parse_url("https://vk.com/board123").into(username: nil, profile_url: "https://vk.com/wall-123")
+
+    should parse_url("https://vk.com/feed?z=photo-143305139_457245182%2Falbum-143305139_00").into(username: nil, page_url: "https://vk.com/?z=photo-143305139_457245182/album-143305139_00", profile_url: "https://vk.com/wall-143305139")
+    should parse_url("https://vk.com/Video?z=video-162468097_456239018").into(username: nil, page_url: "https://vk.com/video-162468097_456239018", profile_url: "https://vk.com/wall-162468097")
+    should parse_url("https://vk.com/search?z=photo-111670353_457285023").into(username: nil, profile_url: "https://vk.com/wall-111670353")
+    should parse_url("https://vk.com/im").into(username: nil, profile_url: nil)
+    should parse_url("https://vk.com/feed?w=wall-185765571_2636").into(username: nil, page_url: "https://vk.com/wall-185765571_2636", profile_url: "https://vk.com/wall-185765571")
+    should parse_url("https://vk.com/search?w=wall-185765571_2636").into(username: nil, page_url: "https://vk.com/wall-185765571_2636", profile_url: "https://vk.com/wall-185765571")
+    should parse_url("https://vk.com/im?w=foo").into(username: nil, page_url: nil, profile_url: nil)
+    should parse_url("https://vk.com/foo%3F?z=photo-111670353_457285023").into(username: nil, profile_url: "https://vk.com/wall-111670353")
+    should parse_url("https://vk.com/@sgips?z=photo-111670353_457285023").into(username: "sgips", page_url: "https://vk.com/photo-111670353_457285023", profile_url: "https://vk.com/sgips")
+    should parse_url("https://vk.com/@sgips-tri-istorii-o-lovce?z=photo-111670353_457285023").into(username: "sgips", article_slug: nil, page_url: "https://vk.com/photo-111670353_457285023", profile_url: "https://vk.com/sgips")
+    should parse_url("https://vk.com/@-foo?z=photo-111670353_457285023").into(username: nil, page_url: "https://vk.com/photo-111670353_457285023")
   end
 end

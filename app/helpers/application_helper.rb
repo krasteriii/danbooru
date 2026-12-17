@@ -250,14 +250,6 @@ module ApplicationHelper
     end
   end
 
-  def link_to_wikis(*wiki_titles, **options)
-    links = wiki_titles.map do |title|
-      link_to_wiki title.tr("_", " "), title
-    end
-
-    to_sentence(links, **options)
-  end
-
   def link_to_media_asset(media_asset, url: media_asset, classes: nil, **options)
     duration_text = media_asset.duration.present? ? " (#{duration_to_hhmmss(media_asset.duration)})" : ""
     size_text = "#{media_asset.image_width}x#{media_asset.image_height}"
@@ -365,7 +357,6 @@ module ApplicationHelper
         "controller": controller_param,
         "action": action_param,
         "layout": layout,
-        "current-user-ip-addr": request.remote_ip,
         "current-user-save-data": CurrentUser.save_data,
         "beta-features": BetaFeature.enabled_features(cookies).map(&:name).join(" "),
         **data_attributes_for(current_user, "current-user", USER_DATA_ATTRIBUTES),

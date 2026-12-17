@@ -61,7 +61,7 @@ class Source::URL::Fandom < Source::URL
     [nil,  "zoe"] =>                            "zoneoftheenders",
   }.with_indifferent_access
 
-  attr_reader :wiki_db_name, :file, :path_prefix, :image_uuid, :page
+  attr_reader :wiki_db_name, :file, :path_prefix, :image_uuid, :page #: String?
 
   def self.match?(url)
     url.domain.in?(%w[nocookie.net fandom.com wikia.com])
@@ -111,7 +111,7 @@ class Source::URL::Fandom < Source::URL
       # https://genshin-impact.fandom.com/Ningguang/Gallery
       # https://genshin-impact.fandom.com/ja/凝光/ギャラリー
       @page = segments.join("/")
-      @file = @page.starts_with?("File:") ? @page.delete_prefix("File:") : params[:file]
+      @file = @page.starts_with?("File:") ? Danbooru::URL.unescape(@page.delete_prefix("File:")) : params[:file]
 
     # http://images3.wikia.nocookie.net/fireemblem/images/archive/2/2b/20080623085034%21Dorothy.JPG
     else
@@ -119,7 +119,7 @@ class Source::URL::Fandom < Source::URL
     end
   end
 
-  def parse_path
+  def parse_path #: void
     segments = path_segments.dup
     segments.shift if path_segments.first in /^__cb\d+$/
 
@@ -144,9 +144,10 @@ class Source::URL::Fandom < Source::URL
 
     # http://img3.wikia.nocookie.net/__cb20130520180921/allanimefanon/images/thumb/8/82/2560-1600-104761.jpg/2000px-2560-1600-104761.jpg
     # http://img3.wikia.nocookie.net/allanimefanon/images/thumb/8/82/2560-1600-104761.jpg/2000px-2560-1600-104761.jpg
+    # http://img3.wikia.nocookie.net/__cb20140404214519/typemoon/images/thumb/f/fd/Aozaki_Aoko_Blue.png/500px-Aozaki_Aoko_Blue.png?path-prefix=fr
     in wiki_db_name, "images", "thumb", /^\h$/, /^\h\h$/, file, *rest
       @wiki_db_name = wiki_db_name
-      @path_prefix = params[:path_prefix] if params[:path_prefix].to_s.match?(/\A[a-z0-9-]+\z/)
+      @path_prefix = params["path-prefix"] if params["path-prefix"].to_s.match?(/\A[a-z0-9-]+\z/)
       @file = file
 
     # https://img3.wikia.nocookie.net/__cb20140404214519/typemoon/fr/images/thumb/f/fd/Aozaki_Aoko_Blue.png/500px-Aozaki_Aoko_Blue.png
@@ -169,7 +170,7 @@ class Source::URL::Fandom < Source::URL
     !image_url? && file.blank?
   end
 
-  def full_image_url
+  def full_image_url #: String?
     if wiki_db_name.present? && file.present?
       subdir = Digest::MD5.hexdigest(file)
       full_image_path = [wiki_db_name, path_prefix, "images", subdir[0], subdir[0..1], Danbooru::URL.escape(file)].compact.join("/")
@@ -197,11 +198,11 @@ class Source::URL::Fandom < Source::URL
     end
   end
 
-  def lang
+  def lang #: String?
     path_prefix unless path_prefix == "en" || !path_prefix&.match?(LANG_CODE_REGEX)
   end
 
-  def wiki
+  def wiki #: String?
     @wiki || WIKI_NAMES[[lang, wiki_db_name]] || (wiki_db_name if wiki_db_name&.match?(/\A[a-zA-Z0-9-]+\z/))
   end
 end
