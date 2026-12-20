@@ -17,11 +17,11 @@ module Source
         elsif parsed_url.image_url?
           [url]
         elsif video_data.present?
-          sample = video_data&.[]("sources")&.max_by { |k, _v| k.gsub(/p$/, "").to_i }&.dig(1, 0, "src")
+          sample = video_data["sources"]&.max_by { |k, _v| k.gsub(/p$/, "").to_i }&.dig(1, 0, "src")
           final = [Source::URL.parse(sample)&.full_image_url, sample].compact.find { |u| http_exists?(u) }
           [final].compact
         else
-          urls = []
+          urls = [] #: Array[String]
 
           if page&.css(".art-view-gallery").present?
             urls += image_urls_from_gallery

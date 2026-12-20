@@ -9,7 +9,8 @@ module DialogTestHelper
     assert_selector "dialog .dialog-title", text: "Flag post ##{@post.id}"
   end
 
-  # @return [Hash] the dialog's position and size on the screen, with the keys "x", "y", "width", and "height".
+  # @rbs return: Hash[untyped, untyped] -- the dialog's position and size on the screen, with the keys "x", "y",
+  #   "width", and "height".
   def dialog_box(selector = "dialog")
     find(selector).with_playwright_element_handle(&:bounding_box)
   end
@@ -29,14 +30,14 @@ module DialogTestHelper
     JS
   end
 
-  # @return [Integer] the number of requests made since `count_requests` was called.
-  def requests
+  # The number of requests made since `count_requests` was called.
+  def requests #: Integer
     page.evaluate_script("window.requests")
   end
 end
 
 class DialogSystemTest < ApplicationSystemTestCase
-  run_in :chromium, :firefox
+  run_in :chromium, :firefox, :webkit
 
   include DialogTestHelper
 
@@ -178,19 +179,16 @@ class DialogSystemTest < ApplicationSystemTestCase
     should "time out and show an error notice when loading a dialog hangs" do
       page.execute_script("Danbooru.Dialog.LOAD_TIMEOUT = 100")
 
-      hung_once = false
-      stub_browser_request("**/post_flags/new*") do |route|
-        if hung_once
-          route.continue
-        else
-          hung_once = true
-        end
-      end
+      # Make the server slower than the timeout. Don't hang the request in the browser with `stub_browser_request`,
+      # because WebKit doesn't start the timeout until Playwright lets the request through.
+      post_flag = build(:post_flag, post: @post)
+      PostFlag.stubs(:new).with { sleep 1 }.returns(post_flag)
 
       click_link "Flag"
       assert_notice "Error loading the flag dialog."
       assert_no_selector "dialog"
 
+      PostFlag.unstub(:new)
       page.execute_script("Danbooru.Dialog.LOAD_TIMEOUT = 3000")
       click_link "Flag"
       assert_selector "dialog .dialog-title", text: "Flag post ##{@post.id}"
@@ -289,6 +287,18 @@ class DialogSystemTest < ApplicationSystemTestCase
         assert_operator button_box["x"] + button_box["width"], :<=, box["x"] + box["width"]
         assert_operator button_box["y"] + button_box["height"], :<=, box["y"] + box["height"]
       end
+    end
+
+    should "not shrink when it's resized while the window is shorter than the dialog's bottom edge" do
+      open_flag_dialog
+      mouse_drag("dialog .dialog-resize-handle", dx: 0, dy: 150)
+      box = dialog_box
+
+      # On iPhones, window.innerHeight shrinks when the page is zoomed in or the keyboard is open.
+      page.execute_script("Object.defineProperty(window, 'innerHeight', { get: () => #{(box["y"] + 20).round} })")
+      mouse_drag("dialog .dialog-resize-handle", dx: 0, dy: 10)
+
+      assert_in_delta box["height"], dialog_box["height"], 1
     end
 
     should "ignore page shortcuts pressed inside it" do

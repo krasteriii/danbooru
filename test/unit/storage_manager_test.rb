@@ -239,6 +239,16 @@ class StorageManagerTest < ActiveSupport::TestCase
         file.close
       end
 
+      should "delete the temp file when it's closed" do
+        tempfile("hello") { |f| @storage_manager.store(f, "hello.txt") }
+
+        file = @storage_manager.open("hello.txt")
+        path = file.path
+        file.close
+
+        assert_not(File.exist?(path))
+      end
+
       should "raise an error if the file doesn't exist" do
         assert_raises(RuntimeError) { @storage_manager.open("missing.txt") }
       end
@@ -248,6 +258,30 @@ class StorageManagerTest < ActiveSupport::TestCase
         @storage_manager.with_connection { |sftp| sftp.setstat!(@storage_manager.full_path("no_read.txt"), permissions: 0o000) }
 
         assert_raises(Net::SFTP::StatusException) { @storage_manager.open("no_read.txt") }
+      end
+    end
+  end
+
+  context "StorageManager::Rclone" do
+    setup do
+      @dir = Dir.mktmpdir("danbooru-test-rclone-")
+      @storage_manager = StorageManager::Rclone.new(remote: "local", bucket: @dir, base_dir: "/")
+    end
+
+    teardown do
+      FileUtils.rm_rf(@dir)
+    end
+
+    context "#open method" do
+      should "delete the temp file when it's closed" do
+        tempfile("hello") { |f| @storage_manager.store(f, "hello.txt") }
+
+        file = @storage_manager.open("hello.txt")
+        path = file.path
+        assert_equal("hello", file.read)
+        file.close
+
+        assert_not(File.exist?(path))
       end
     end
   end

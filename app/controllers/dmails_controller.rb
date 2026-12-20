@@ -13,7 +13,7 @@ class DmailsController < ApplicationController
 
   def show
     if params[:key].present?
-      @dmail = Dmail.find_signed!(params[:key], purpose: "dmail_link")
+      @dmail = Dmail.find_signed!(params.expect(:key).to_s, purpose: "dmail_link")
       skip_authorization
     else
       @dmail = authorize Dmail.find(params[:id])
@@ -28,7 +28,7 @@ class DmailsController < ApplicationController
 
   def new
     if params[:respond_to_id]
-      parent = authorize Dmail.find(params[:respond_to_id]), :show?
+      parent = authorize Dmail.find(params.expect(:respond_to_id)), :show?
       @dmail = parent.build_response(forward: params[:forward])
     else
       @dmail = authorize Dmail.new(permitted_attributes(Dmail))

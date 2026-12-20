@@ -5,6 +5,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
     setup do
       @user = create(:user)
       @post = as(@user) { create(:post) }
+      Danbooru.config.stubs(:iqdb_url).returns("http://localhost:5588")
     end
 
     should "return 404 for actions that don't exist" do
@@ -29,7 +30,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "delete the temp files when searching for a video" do
-        mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+        stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
         file = Rack::Test::UploadedFile.new(Rails.root.join("test/files/webm/test-silent-audio.webm"))
         post_auth iqdb_queries_path, @user, params: { search: { file: file }}
@@ -67,6 +68,23 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
       end
 
+      should "render for a POST request without search params" do
+        post_auth iqdb_queries_path, create(:user)
+        assert_response :success
+      end
+
+      should "allow bare search params in POST requests" do
+        IqdbClient.any_instance.expects(:search).with(post_id: "1").returns([])
+
+        post_auth iqdb_queries_path(post_id: 1), create(:user)
+        assert_response :success
+      end
+
+      should "ignore a search param that isn't a hash" do
+        post_auth iqdb_queries_path(search: "x"), create(:user)
+        assert_response :success
+      end
+
       should "allow members to view the search page" do
         get_auth iqdb_queries_path, @user
         assert_response :success
@@ -74,7 +92,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
 
       should "filter matches by the similarity param in the API" do
         @post2 = create(:post)
-        mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }, { post_id: @post2.id, score: 20.0 }])
+        stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }, { post_id: @post2.id, score: 20.0 }])
 
         get_auth iqdb_queries_path, @user, params: { url: "https://bsky.social/xrpc/com.atproto.sync.getBlob?did=did:plc:3jogsxcisdcdzwjobhxbav2w&cid=bafkreiawa4vn5k37h2mlpwuhaqmeog3hsfe3z47iot7reqxjlff6juyge4", similarity: 80 }, as: :json
 
@@ -83,7 +101,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "work for a blog on a custom domain" do
-        mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+        stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
         get_auth iqdb_queries_path, @user, params: { url: "https://panchokworkshop.com/520" }, as: :json
 
@@ -134,7 +152,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "ignore a high_similarity param that isn't a number" do
-        mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+        stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
         get_auth iqdb_queries_path, @user, params: { url: "https://bsky.social/xrpc/com.atproto.sync.getBlob?did=did:plc:3jogsxcisdcdzwjobhxbav2w&cid=bafkreiawa4vn5k37h2mlpwuhaqmeog3hsfe3z47iot7reqxjlff6juyge4", high_similarity: { a: 1 }}
         assert_response :success
@@ -153,9 +171,9 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
 
       context "with a url parameter" do
         should "use the URL as-is for an image URL" do
-          mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
-          get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "https://bsky.social/xrpc/com.atproto.sync.getBlob?did=did:plc:3jogsxcisdcdzwjobhxbav2w&cid=bafkreiawa4vn5k37h2mlpwuhaqmeog3hsfe3z47iot7reqxjlff6juyge4" }
+          get_auth iqdb_queries_path, @user, params: { url: "https://bsky.social/xrpc/com.atproto.sync.getBlob?did=did:plc:3jogsxcisdcdzwjobhxbav2w&cid=bafkreiawa4vn5k37h2mlpwuhaqmeog3hsfe3z47iot7reqxjlff6juyge4" }
 
           assert_response :success
           assert_select("#post_#{@post.id}")
@@ -163,18 +181,18 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
 
         context "for a page URL that has a single image" do
           should "download the image from the page" do
-            mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+            stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
-            get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "https://bsky.app/profile/ixy.bsky.social/post/3kkvo4d4jd32g" }
+            get_auth iqdb_queries_path, @user, params: { url: "https://bsky.app/profile/ixy.bsky.social/post/3kkvo4d4jd32g" }
 
             assert_response :success
             assert_select("#post_#{@post.id}")
           end
 
           should "download the image from the page for a URL without a scheme" do
-            mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+            stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
 
-            get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "bsky.app/profile/ixy.bsky.social/post/3kkvo4d4jd32g" }
+            get_auth iqdb_queries_path, @user, params: { url: "bsky.app/profile/ixy.bsky.social/post/3kkvo4d4jd32g" }
 
             assert_response :success
             assert_select("#post_#{@post.id}")
@@ -184,7 +202,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         should "return an error if the url has multiple images" do
           skip "Twitter credentials not available" unless Source::Extractor::Twitter.enabled?
 
-          mock_iqdb_matches([])
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [])
           get_auth iqdb_queries_path, @user, params: { url: "https://twitter.com/fatfatpankocat/status/1763401033680576982" }
 
           assert_response :success
@@ -195,7 +213,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         should "return an error if the url doesn't have any images" do
           skip "Twitter credentials not available" unless Source::Extractor::Twitter.enabled?
 
-          mock_iqdb_matches([])
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [])
           get_auth iqdb_queries_path, @user, params: { url: "https://twitter.com/dril/status/384408932061417472" }
 
           assert_response :success
@@ -204,7 +222,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "return an error if the url points to a prohibited IP" do
-          get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "http://0.0.0.0/test.jpg" }
+          get_auth iqdb_queries_path, @user, params: { url: "http://0.0.0.0/test.jpg" }
 
           assert_response :success
           assert_select ".post-gallery", /No posts found/
@@ -212,7 +230,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "return an error if the url is a webpage from an unsupported site" do
-          get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "https://example.com" }
+          get_auth iqdb_queries_path, @user, params: { url: "https://example.com" }
 
           assert_response :success
           assert_select ".post-gallery", /No posts found/
@@ -220,7 +238,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "return an error if the url without a scheme is a webpage from an unsupported site" do
-          get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "example.com" }
+          get_auth iqdb_queries_path, @user, params: { url: "example.com" }
 
           assert_response :success
           assert_select ".post-gallery", /No posts found/
@@ -228,7 +246,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "return an error if the url is not a valid absolute url" do
-          get_auth iqdb_queries_path, @user, as: :javascript, params: { url: "/test.jpg" }
+          get_auth iqdb_queries_path, @user, params: { url: "/test.jpg" }
 
           assert_response :success
           assert_select ".post-gallery", /No posts found/
@@ -239,7 +257,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
       context "with a post_id parameter" do
         should "render a response" do
           @matches = [{ post_id: @post.id, score: 95.0 }]
-          mock_iqdb_matches(@matches)
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: @matches)
 
           # Make the call to `@post.file(:preview)` work.
           Post.any_instance.stubs(:file).returns(File.open("test/files/jpg/test.jpg"))
@@ -251,7 +269,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "render a response for /posts/:id/similar" do
-          mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
           Post.any_instance.stubs(:file).returns(File.open("test/files/jpg/test.jpg"))
 
           get_auth post_similar_path(@post), @user
@@ -261,7 +279,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "ignore unknown search params" do
-          mock_iqdb_matches([{ post_id: @post.id, score: 95.0 }])
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: [{ post_id: @post.id, score: 95.0 }])
           Post.any_instance.stubs(:file).returns(File.open("test/files/jpg/test.jpg"))
 
           get_auth iqdb_queries_path, @user, params: { search: { post_id: @post.id, foo: "x" }}
@@ -272,29 +290,29 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
 
         should "not search for a post the user can't see" do
           @post.update_columns(is_banned: true) # rubocop:disable Rails/SkipsModelValidations
-          IqdbClient.any_instance.expects(:query_file).never
 
           get_auth iqdb_queries_path, @user, params: { post_id: @post.id }
 
           assert_response 403
+          assert_not_requested(:post, %r{localhost:5588/query})
         end
       end
 
       context "with a media_asset_id parameter" do
         should "not search for a media asset the user can't see" do
           @post.update_columns(is_banned: true) # rubocop:disable Rails/SkipsModelValidations
-          IqdbClient.any_instance.expects(:query_file).never
 
           get_auth iqdb_queries_path, @user, params: { media_asset_id: @post.media_asset.id }
 
           assert_response 403
+          assert_not_requested(:post, %r{localhost:5588/query})
         end
       end
 
       context "with a file parameter" do
         should "render a response" do
           @matches = [{ post_id: @post.id, score: 90.0 }]
-          mock_iqdb_matches(@matches)
+          stub_request(:post, %r{localhost:5588/query}).to_return_json(body: @matches)
 
           file = Rack::Test::UploadedFile.new("test/files/jpg/test.jpg")
           post_auth iqdb_queries_path(format: :json), @user, params: { search: { file: file }}
@@ -306,33 +324,31 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
         should "fail for an image that is too large before decoding it" do
           MediaFile::Image.any_instance.stubs(:dimensions).returns([50_000, 50_000])
           MediaFile::Image.any_instance.expects(:preview!).never
-          IqdbClient.any_instance.expects(:request).never
 
           file = Rack::Test::UploadedFile.new("test/files/png/test.png")
           post_auth iqdb_queries_path, @user, params: { search: { file: file }}
 
           assert_response :success
           assert_select "#notice", /Image resolution is too large/
+          assert_not_requested(:post, %r{localhost:5588/query})
         end
 
         should "fail for a corrupt image" do
-          IqdbClient.any_instance.expects(:request).never
-
           file = Rack::Test::UploadedFile.new("test/files/png/test-corrupt.png")
           post_auth iqdb_queries_path, @user, params: { search: { file: file }}
 
           assert_response :success
           assert_select "#notice", /File is corrupt/
+          assert_not_requested(:post, %r{localhost:5588/query})
         end
 
         should "fail for an invalid ugoira" do
-          IqdbClient.any_instance.expects(:request).never
-
           file = Rack::Test::UploadedFile.new("test/files/ugoira/ugoira-compressed.zip")
           post_auth iqdb_queries_path, @user, params: { search: { file: file }}
 
           assert_response :success
           assert_select "#notice", /ugoira must not be compressed/
+          assert_not_requested(:post, %r{localhost:5588/query})
         end
       end
     end

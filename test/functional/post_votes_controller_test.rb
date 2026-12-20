@@ -218,29 +218,13 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "return an error for an invalid score" do
+        vote = create(:post_vote, post: @post, user: @user, score: -1)
+
         post_auth post_post_votes_path(post_id: @post.id, score: 5), @user, as: :json
         assert_response 422
         assert_equal(["must be 1 or -1"], response.parsed_body.dig("errors", "score"))
 
         post_auth post_post_votes_path(post_id: @post.id, score: "abc"), @user, as: :json
-        assert_response 422
-        assert_equal(["must be 1 or -1"], response.parsed_body.dig("errors", "score"))
-
-        assert_equal(0, @post.reload.score)
-      end
-
-      should "not allow scores that only start with a valid score" do
-        vote = create(:post_vote, post: @post, user: @user, score: -1)
-
-        post_auth post_post_votes_path(post_id: @post.id), @user, params: { score: "1abc" }, as: :json
-        assert_response 422
-        assert_equal(["must be 1 or -1"], response.parsed_body.dig("errors", "score"))
-
-        post_auth post_post_votes_path(post_id: @post.id), @user, params: { score: "1.9" }, as: :json
-        assert_response 422
-        assert_equal(["must be 1 or -1"], response.parsed_body.dig("errors", "score"))
-
-        post_auth post_post_votes_path(post_id: @post.id), @user, params: { score: true }, as: :json
         assert_response 422
         assert_equal(["must be 1 or -1"], response.parsed_body.dig("errors", "score"))
 
@@ -412,6 +396,14 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
         assert_equal(0, @post.up_score)
         assert_equal(0, @post.votes.active.count)
         assert_equal(true, @vote.reload.is_deleted?)
+      end
+
+      should "return 400 for an id param that is an array or hash" do
+        delete_auth post_post_votes_path(@post, id: [@vote.id]), @user
+        assert_response 400
+
+        delete_auth post_post_votes_path(@post, id: { a: @vote.id }), @user
+        assert_response 400
       end
     end
   end

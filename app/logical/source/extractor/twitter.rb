@@ -95,7 +95,7 @@ class Source::Extractor
 
       html = "".dup
       desc = artist_commentary_desc
-      entities = []
+      entities = [] #: Array[Hash[Symbol, untyped]]
       api_entities = graphql_tweet.dig(:note_tweet, :note_tweet_results, :result, :entity_set) || graphql_tweet.dig(:legacy, :entities)
 
       entities += api_entities[:hashtags].to_a.pluck(:indices, :text).map do |e|
@@ -260,7 +260,7 @@ class Source::Extractor
     end
 
     memoize def tid_generator
-      TwitterTransactionIdGenerator.new(http: Danbooru::Http.external)
+      TwitterTransactionIdGenerator.new
     end
 
     def status_id #: String?

@@ -161,6 +161,32 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           should comments.search_params(creator_name: -> { @deleted_comment.creator.name }).with { [] }
         end
 
+        should "return an error for a numeric search with too many items" do
+          get comments_path(format: :json), params: { group_by: "comment", search: { id: (1..(RangeParser::MAX_ITEMS + 1)).to_a.join(",") }}
+
+          assert_response 422
+          assert_equal("Can't search for more than 1000 items in a list", response.parsed_body["message"])
+        end
+
+        should "return an error for a numeric search with an invalid value" do
+          get comments_path(format: :json), params: { group_by: "comment", search: { score: "foo" }}
+
+          assert_response 422
+          assert_equal("'foo' is not a valid integer", response.parsed_body["message"])
+
+          get comments_path(format: :json), params: { group_by: "comment", search: { score_not: "foo" }}
+
+          assert_response 422
+          assert_equal("'foo' is not a valid integer", response.parsed_body["message"])
+        end
+
+        should "return an error for a date comparison with an invalid value" do
+          get comments_path(format: :json), params: { group_by: "comment", search: { created_at_gt: "foo" }}
+
+          assert_response 422
+          assert_equal("created_at_gt must be a date, like 2021-11-05", response.parsed_body["message"])
+        end
+
         context "as the creator of a deleted comment" do
           comments = respond_to_search.as_user { @deleted_comment.creator }
 
@@ -447,14 +473,23 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
 
       should "work when quoting a post" do
         @comment = create(:comment)
-        get_auth new_comment_path(id: @comment.id), @user, as: :javascript
+        get_auth new_comment_path(id: @comment.id), @user, xhr: true
         assert_response :success
+        assert_equal("text/javascript", response.media_type)
       end
 
       should "not allow quoting a deleted comment" do
         @comment = create(:comment, is_deleted: true)
         get_auth new_comment_path(id: @comment.id), @user
         assert_response 403
+      end
+
+      should "return 400 for an id param that is an array or hash" do
+        get_auth new_comment_path(id: [create(:comment).id]), @user
+        assert_response 400
+
+        get_auth new_comment_path(id: { a: create(:comment).id }), @user
+        assert_response 400
       end
     end
 

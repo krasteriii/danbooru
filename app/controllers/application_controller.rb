@@ -22,7 +22,7 @@ class ApplicationController < ActionController::Base
 
   # Make the user reenter their password before these actions. This needs a login session, so API keys can't use them.
   #
-  # @param only [Array<Symbol>, Symbol, nil] The actions to protect, or nil for every action.
+  # @rbs only: (Array[Symbol] | Symbol)? -- The actions to protect, or nil for every action.
   def self.requires_reauthentication(only: nil)
     if only.nil? || reauthenticated_actions == :all
       self.reauthenticated_actions = :all
@@ -33,8 +33,7 @@ class ApplicationController < ActionController::Base
     before_action :requires_reauthentication, only: only
   end
 
-  # @param action [String, Symbol] The action's name.
-  # @return [Boolean] True if the action uses `requires_reauthentication`.
+  #: ((String | Symbol) action) -> bool
   def self.requires_reauthentication?(action)
     reauthenticated_actions == :all || action.to_s.in?(reauthenticated_actions)
   end
@@ -107,8 +106,9 @@ class ApplicationController < ActionController::Base
   #
   # If the model has errors, an error notice will be shown for HTML or JS responses.
   #
-  # @param subject [ActiveRecord::Base, ActiveRecord::Relation>] The model or collection to return in response.
-  # @param notice [String, nil] An optional notice message to display for HTML or JS responses. The notice should be in DText.
+  # @rbs subject: untyped -- The model, collection, or other object to return in response.
+  # @rbs notice: String? -- An optional notice message to display for HTML or JS responses. The notice should be in
+  #   DText.
   #
   # @see https://github.com/heartcombo/responders
   def respond_with(subject, *args, notice: nil, **options, &block)
@@ -226,7 +226,7 @@ class ApplicationController < ActionController::Base
         render_error_page(410, exception, template: "static/pagination_error", message: exception.message)
       when PostQuery::TagLimitError
         render_error_page(422, exception, template: "static/tag_limit_error", message: "You cannot search for more than #{CurrentUser.tag_query_limit} tags at a time.")
-      when ParamTooLongError, Date::Error, Searchable::SearchError, Aggregatable::Error, DText::Error, PostQuery::Error, PostVersion::SearchError, ParameterBuilder::Error, UpgradeCode::InvalidCodeError, UpgradeCode::RedeemedCodeError, UpgradeCode::AlreadyUpgradedError
+      when ParamTooLongError, Date::Error, Searchable::SearchError, Aggregatable::Error, DText::Error, PostQuery::Error, PostVersion::SearchError, ParameterBuilder::Error, ArrayAttribute::InvalidValueError, UpgradeCode::InvalidCodeError, UpgradeCode::RedeemedCodeError, UpgradeCode::AlreadyUpgradedError
         render_error_page(422, exception, message: exception.message)
       when ActiveRecord::RecordNotUnique
         # Raised when two requests create the same record at once, and both pass the uniqueness validation before
@@ -234,6 +234,9 @@ class ApplicationController < ActionController::Base
         render_error_page(422, exception, message: "That record already exists.")
       when ->(e) { e.is_a?(ActiveRecord::StatementInvalid) && e.cause.is_a?(PG::InvalidRegularExpression) }
         render_error_page(422, exception, message: exception.cause.message.squish.delete_prefix("ERROR: ").upcase_first)
+      when ActiveModel::RangeError
+        # Raised when a number doesn't fit in the database column, e.g. `pool[post_ids][]=99999999999999999999`.
+        render_error_page(422, exception, message: "Number is out of range.")
       when RateLimiter::RateLimitError
         render_error_page(429, exception, message: "You're doing that too fast. Wait a minute and try again.")
       when PageRemovedError
@@ -318,10 +321,10 @@ class ApplicationController < ActionController::Base
 
     # Checks whether the current user is authorized to perform the current action. Also checks the rate limit for the action.
     #
-    # @param record [ActiveRecord::Base, ActiveRecord::Relation] The record to authorize.
-    # @param action [String, nil] The name of the action to authorize. Defaults to the controller action name.
-    # @param policy_class [Class, nil] The policy class to use. If nil, the policy class will be determined by the record.
-    # @return [ActiveRecord::Base, ActiveRecord::Relation] The authorized record.
+    # @rbs record: untyped -- The record, relation, or model class to authorize.
+    # @rbs action: (String | Symbol)? -- The name of the action to authorize. Defaults to the controller action name.
+    # @rbs policy_class: Class? -- The policy class to use. If nil, the policy class will be determined by the record.
+    # @rbs return: untyped -- The authorized record.
     # @raise [Pundit::NotAuthorizedError] If the user is not authorized to perform the action.
     # @see https://github.com/varvet/pundit
     def authorize(record, action = nil, policy_class: nil)
@@ -461,8 +464,6 @@ class ApplicationController < ActionController::Base
   # Reject requests where the model's params aren't a hash (e.g. `POST /comments?comment=foo`). Most controllers expect
   # `params[:comment]` to be a hash and raise an error otherwise.
   def check_model_params
-    return if request.get? || request.head?
-
     key = controller_name.singularize
     raise ActionController::BadRequest, "#{key} parameter must be a hash" if params.key?(key) && !params[key].is_a?(ActionController::Parameters)
   end
@@ -488,8 +489,8 @@ class ApplicationController < ActionController::Base
   # /tags?search[name]=touhou&search[category]=&search[order]=
   # => /tags?search[name]=touhou
   def normalize_search
-    return unless request.get? || request.head?
     params[:search] = ActionController::Parameters.new unless params[:search].is_a?(ActionController::Parameters)
+    return unless request.get? || request.head?
 
     deep_reject_blank = lambda do |hash|
       hash.reject { |_k, v| v.blank? || (v.is_a?(Hash) && deep_reject_blank.call(v).blank?) }
@@ -506,26 +507,37 @@ class ApplicationController < ActionController::Base
     params.fetch(:search, {}).permit!
   end
 
+  # Get a single search param, for actions that use one to look up a record (e.g. `search[post_id]=1`).
+  #
+  # @rbs name: Symbol -- The name of the search param.
+  # @rbs return: String? -- The value of the param, or nil if it's missing or blank.
+  # @raise [Searchable::SearchError] If the param is an array or a hash, which returns a 422 error.
+  def search_param(name)
+    ApplicationRecord.parse_search_params!(search_params, name => :string)[name]
+  end
+
   # Whether to show the score and vote buttons under post thumbnails. Taken from the `show_votes` URL param if
   # present, otherwise from the `post_preview_show_votes` cookie set by the "Show scores" option.
   #
-  # @return [Boolean] True if votes should be shown, false by default.
+  # @rbs return: bool -- True if votes should be shown, false by default.
   def show_votes?
-    (params[:show_votes].presence || cookies[:post_preview_show_votes].presence || "false").truthy?
+    show_votes = params[:show_votes] if params[:show_votes].is_a?(String)
+    (show_votes.presence || cookies[:post_preview_show_votes].presence || "false").truthy?
   end
 
   # The size of post and media asset thumbnails. Taken from the `size` URL param if present, otherwise from the
   # `post_preview_size` cookie set by the thumbnail size menu.
   #
-  # @return [String] The thumbnail size. Defaults to `PostGalleryComponent::DEFAULT_SIZE`.
+  # @rbs return: String -- The thumbnail size. Defaults to `PostGalleryComponent::DEFAULT_SIZE`.
   def preview_size
-    params[:size].presence || cookies[:post_preview_size].presence || PostGalleryComponent::DEFAULT_SIZE
+    size = params[:size] if params[:size].is_a?(String)
+    size.presence || cookies[:post_preview_size].presence || PostGalleryComponent::DEFAULT_SIZE
   end
 
   # The number of items per page. Taken from the `limit` URL param if present, otherwise from the user's "Posts per
   # page" setting.
   #
-  # @return [String, Integer] The number of items per page. The paginator clamps it to its maximum.
+  # @rbs return: String | Integer -- The number of items per page. The paginator clamps it to its maximum.
   def per_page
     params[:limit].presence || CurrentUser.user.per_page
   end

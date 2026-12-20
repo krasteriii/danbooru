@@ -36,8 +36,9 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     context "index action" do
       setup do
-        mock_post_search_rankings(Time.zone_default.today, [["1girl", 100], ["original", 50]])
-        mock_post_search_rankings(Time.zone_default.yesterday, [["1girl", 100], ["original", 50]])
+        Danbooru.config.stubs(:reportbooru_server).returns("http://localhost:1234")
+        stub_request(:get, "http://localhost:1234/post_searches/rank?date=#{Time.zone_default.today}").to_return_json(body: [["1girl", 100], ["original", 50]])
+        stub_request(:get, "http://localhost:1234/post_searches/rank?date=#{Time.zone_default.yesterday}").to_return_json(body: [["1girl", 100], ["original", 50]])
         create_list(:post, 2)
       end
 
@@ -258,6 +259,42 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_response :success
           assert_select ".post-preview-150"
           assert_select ".post-preview-score", count: 0
+        end
+
+        should "return 400 for tags params that aren't strings" do
+          get posts_path, params: { tags: ["search:all"] }
+          assert_response 400
+
+          get posts_path(format: :json), params: { tags: { a: "search:all" }}
+          assert_response 400
+
+          post posts_path(format: :json), params: { tags: 2023 }, as: :json, headers: { "X-HTTP-Method-Override" => "GET" }
+          assert_response 400
+
+          post posts_path(format: :json), params: { tags: false }, as: :json, headers: { "X-HTTP-Method-Override" => "GET" }
+          assert_response 400
+        end
+
+        should "return 400 for post params that aren't a hash" do
+          get posts_path, params: { post: ["touhou"] }
+          assert_response 400
+        end
+
+        should "ignore array and hash size, show_votes, and save_data params" do
+          cookies[:post_preview_size] = "225"
+          cookies[:post_preview_show_votes] = "true"
+
+          get posts_path, params: { size: ["150"], show_votes: ["false"], save_data: ["false"] }, headers: { "Save-Data" => "on" }
+          assert_response :success
+          assert_select ".post-preview-225"
+          assert_select ".post-preview-score"
+          assert_select "body[data-current-user-save-data=?]", "true"
+
+          get posts_path, params: { size: { a: "150" }, show_votes: { a: "false" }, save_data: { a: "false" }}, headers: { "Save-Data" => "on" }
+          assert_response :success
+          assert_select ".post-preview-225"
+          assert_select ".post-preview-score"
+          assert_select "body[data-current-user-save-data=?]", "true"
         end
       end
 
@@ -596,6 +633,23 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
           assert_response 422
           assert_equal("'random:abc' must be a number", response.parsed_body["message"])
+        end
+
+        should "render an error for a metatag with too many items" do
+          ids = (1..(RangeParser::MAX_ITEMS + 1)).to_a.join(",")
+          get posts_path(format: :json), params: { tags: "-id:#{ids}" }
+
+          assert_response 422
+          assert_equal("Can't search for more than 1000 items in a list", response.parsed_body["message"])
+        end
+
+        should "render an error for a metatag with an invalid value" do
+          get posts_path, params: { tags: "-score:foo" }
+          assert_response 422
+
+          get posts_path(format: :json), params: { tags: "-date:2021-13-01" }
+          assert_response 422
+          assert_equal("'2021-13-01' is not a valid date", response.parsed_body["message"])
         end
 
         should "tell anonymous users to sign up when searching for too many tags" do
@@ -1054,6 +1108,14 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#post-option-find-similar a[rel~=nofollow]"
       end
 
+      # XXX The status column isn't backfilled yet, so it can be wrong for old posts.
+      should "not include the status in the API" do
+        get post_path(@post), as: :json
+
+        assert_response :success
+        assert_not_includes(response.parsed_body.keys, "status")
+      end
+
       should "not repeat the search query in the login links for anonymous users" do
         create_list(:comment, 2, post: @post)
         get post_path(@post, q: "touhou")
@@ -1204,7 +1266,7 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
           assert_response :success
           assert_select "img#image"
-          assert_select "#translate"
+          assert_select "#translate[href='#{new_note_path(note: { post_id: @post.id })}']"
         end
 
         should "render for a builder" do
@@ -1710,6 +1772,16 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           end
         end
       end
+
+      should "return 400 for an upload_media_asset_id param that is an array or hash" do
+        asset = create(:upload_media_asset)
+
+        post_auth posts_path, @user, params: { upload_media_asset_id: [asset.id] }
+        assert_response 400
+
+        post_auth posts_path, @user, params: { upload_media_asset_id: { a: asset.id }}
+        assert_response 400
+      end
     end
 
     context "update action" do
@@ -2009,6 +2081,14 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
         assert_response 403
       end
+
+      should "return 400 for a version_id param that is an array or hash" do
+        put_auth revert_post_path(@post), @user, params: { version_id: [@post.versions.first.id] }
+        assert_response 400
+
+        put_auth revert_post_path(@post), @user, params: { version_id: { a: @post.versions.first.id }}
+        assert_response 400
+      end
     end
 
     context "copy_notes action" do
@@ -2110,6 +2190,17 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert(@post.reload.has_tag?("translated"))
         assert(@post.has_tag?("zzzz"))
         assert_equal(1, Tag.find_by_name("zzzz").post_count)
+      end
+
+      should "return 400 if the post param is missing" do
+        put_auth mark_as_translated_post_path(@post), @user
+        assert_response 400
+      end
+
+      should "return 400 if the post param doesn't have any translation options" do
+        put_auth mark_as_translated_post_path(@post), @user, params: { post: { check_translation: ["1"] }}
+        assert_response 400
+        assert_not(@post.reload.has_tag?("translated"))
       end
     end
   end

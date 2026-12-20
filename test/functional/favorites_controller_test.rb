@@ -95,14 +95,62 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
           should favorites.as_user { create(:admin_user) }.with { @private_favorite }
         end
       end
+
+      should "return 400 for a post_id param that is an array or hash" do
+        get favorites_path(post_id: [@post.id])
+        assert_response 400
+
+        get favorites_path(post_id: { a: @post.id })
+        assert_response 400
+      end
+
+      should "return 400 for a user_id param that is an array or hash" do
+        get favorites_path(user_id: [@user.id])
+        assert_response 400
+
+        get favorites_path(user_id: { a: @user.id })
+        assert_response 400
+      end
+
+      should "return 422 for a search[post_id] param that is an array or hash" do
+        get favorites_path(search: { post_id: [@post.id] })
+        assert_response 422
+
+        get favorites_path(search: { post_id: { a: @post.id }})
+        assert_response 422
+      end
+
+      should "return 422 for a search[user_id] param that is an array or hash" do
+        get favorites_path(search: { user_id: [@user.id] })
+        assert_response 422
+
+        get favorites_path(search: { user_id: { a: @user.id }})
+        assert_response 422
+      end
+
+      should "return 422 for a search[user_name] param that is an array or hash" do
+        get favorites_path(search: { user_name: [@user.name] })
+        assert_response 422
+
+        get favorites_path(search: { user_name: { a: @user.name }})
+        assert_response 422
+      end
     end
 
     context "create action" do
       should "create a favorite for the current user" do
         assert_difference [-> { @post.favorites.count }, -> { @post.reload.fav_count }, -> { @user.reload.favorite_count }], 1 do
-          post_auth favorites_path(post_id: @post.id), @user, as: :javascript
-          assert_response :redirect
+          post_auth favorites_path(post_id: @post.id), @user, xhr: true
+          assert_response :success
+          assert_js_notice(:info, "You have favorited this post")
         end
+      end
+
+      should "create a favorite over HTML" do
+        post_auth favorites_path(post_id: @post.id), @user
+
+        assert_redirected_to @post
+        assert_equal(1, @post.favorites.count)
       end
 
       should "return 404 for a nonexistent post" do
@@ -119,8 +167,9 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
         create(:favorite, post: @post, user: @user)
 
         assert_no_difference [-> { @post.favorites.count }, -> { @post.reload.fav_count }, -> { @user.reload.favorite_count }] do
-          post_auth favorites_path(post_id: @post.id), @user, as: :javascript
-          assert_response :redirect
+          post_auth favorites_path(post_id: @post.id), @user, xhr: true
+          assert_response :success
+          assert_js_notice(:error, "You have already favorited this post")
         end
       end
 
@@ -153,7 +202,7 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
         @banned_user = create(:banned_user)
 
         assert_difference [-> { @post.favorites.count }, -> { @post.reload.fav_count }, -> { @banned_user.reload.favorite_count }], 0 do
-          post_auth favorites_path(post_id: @post.id), @banned_user, as: :javascript
+          post_auth favorites_path(post_id: @post.id), @banned_user, xhr: true
           assert_response 403
         end
       end
@@ -162,14 +211,14 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
         @restricted_user = create(:restricted_user)
 
         assert_difference [-> { @post.favorites.count }, -> { @post.reload.fav_count }, -> { @restricted_user.reload.favorite_count }], 0 do
-          post_auth favorites_path(post_id: @post.id), @restricted_user, as: :javascript
+          post_auth favorites_path(post_id: @post.id), @restricted_user, xhr: true
           assert_response 403
         end
       end
 
       should "not allow anonymous users to create favorites" do
         assert_no_difference [-> { @post.favorites.count }, -> { @post.reload.fav_count }] do
-          post favorites_path(post_id: @post.id), as: :javascript
+          post favorites_path(post_id: @post.id), xhr: true
           assert_response 403
         end
       end
@@ -229,9 +278,10 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
 
     context "destroy action" do
       should "remove the favorite for the current user" do
-        delete_auth favorite_path(@faved_post.id), @user, as: :javascript
+        delete_auth favorite_path(@faved_post.id), @user, xhr: true
 
-        assert_response :redirect
+        assert_response :success
+        assert_js_notice(:info, "You have unfavorited this post")
         assert_equal(0, @faved_post.favorites.count)
         assert_equal(0, @faved_post.reload.fav_count)
         assert_equal(0, @faved_post.votes.active.count)
@@ -239,13 +289,20 @@ class FavoritesControllerTest < ActionDispatch::IntegrationTest
         assert_equal(0, @user.reload.favorite_count)
       end
 
+      should "remove the favorite over HTML" do
+        delete_auth favorite_path(@faved_post.id), @user
+
+        assert_redirected_to @faved_post
+        assert_equal(0, @faved_post.favorites.count)
+      end
+
       should "allow banned users to destroy favorites" do
         @banned_user = create(:banned_user)
         create(:favorite, post: @faved_post, user: @banned_user)
 
         assert_difference [-> { @faved_post.favorites.count }, -> { @faved_post.reload.fav_count }, -> { @banned_user.reload.favorite_count }], -1 do
-          delete_auth favorite_path(@faved_post.id), @banned_user, as: :javascript
-          assert_response :redirect
+          delete_auth favorite_path(@faved_post.id), @banned_user, xhr: true
+          assert_response :success
         end
       end
     end

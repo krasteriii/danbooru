@@ -38,6 +38,14 @@ class DmailsControllerTest < ActionDispatch::IntegrationTest
           end
         end
       end
+
+      should "return 400 for a respond_to_id param that is an array or hash" do
+        get_auth new_dmail_path(respond_to_id: [@dmail.id]), @user
+        assert_response 400
+
+        get_auth new_dmail_path(respond_to_id: { a: @dmail.id }), @user
+        assert_response 400
+      end
     end
 
     context "index action" do
@@ -66,6 +74,14 @@ class DmailsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("message_matches must be a string", response.parsed_body["message"])
 
         get_auth dmails_path, @user, params: { search: { message_matches: { a: "b" }}}, as: :json
+        assert_response 422
+      end
+
+      should "return 422 for a folder param that isn't a string" do
+        get_auth dmails_path(search: { folder: ["sent"] }), @user
+        assert_response 422
+
+        get_auth dmails_path(search: { folder: { a: "b" }}), @user
         assert_response 422
       end
 
@@ -105,6 +121,14 @@ class DmailsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "show action" do
+      should "return 400 for a key param that is an array or hash" do
+        get_auth dmail_path(@dmail, key: ["x"]), @dmail.owner
+        assert_response 400
+
+        get_auth dmail_path(@dmail, key: { a: "x" }), @unrelated_user
+        assert_response 400
+      end
+
       should "show dmails owned by the current user" do
         get_auth dmail_path(@dmail), @dmail.owner
         assert_response :success

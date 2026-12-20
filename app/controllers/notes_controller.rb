@@ -17,6 +17,16 @@ class NotesController < ApplicationController
     end
   end
 
+  def new
+    @note = authorize Note.new(permitted_attributes(Note))
+    respond_with(@note)
+  end
+
+  def edit
+    @note = authorize Note.find(params.expect(:id))
+    respond_with(@note)
+  end
+
   def create
     @note = authorize Note.new(permitted_attributes(Note))
     @note.save
@@ -37,7 +47,7 @@ class NotesController < ApplicationController
     @note.attributes = permitted_attributes(@note)
     authorize(@note).save
 
-    respond_with(@note) do |format|
+    respond_with(@note, location: edit_note_path(@note)) do |format|
       format.json do
         if @note.errors.any?
           render json: { success: false, reasons: @note.errors.full_messages }.to_json, status: 422
@@ -56,7 +66,7 @@ class NotesController < ApplicationController
 
   def revert
     @note = authorize Note.find(params[:id])
-    @version = @note.versions.find(params[:version_id])
+    @version = @note.versions.find(params.expect(:version_id))
     @note.revert_to(@version, attributes: policy(@note).permitted_attributes_for_update)
 
     respond_with(@note) do |format|

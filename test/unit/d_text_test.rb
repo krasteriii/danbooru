@@ -277,7 +277,7 @@ class DTextTest < ActiveSupport::TestCase
 
         assert_equal(messages.map { |message| format_text(message, media_embeds: true) }, html)
         assert_match(%r{href="/artists/show_or_new\?name=bkub"}, html[0])
-        assert_match(/tag-type-0.*dtext-tag-does-not-exist/, html[1])
+        assert_match(/tag-type-0.*dtext-wiki-does-not-exist/, html[1])
         assert_match(/<img src=/, html[2])
         assert_match(/<img src=/, html[3])
         assert_match(/alias ##{tag_alias.id}/, html[4])
@@ -343,8 +343,21 @@ class DTextTest < ActiveSupport::TestCase
         assert_match(/dtext-wiki-does-not-exist/, format_text("[[no wiki]]"))
         assert_match(/dtext-tag-does-not-exist/, format_text("[[no tag]]"))
         assert_match(/dtext-tag-empty/, format_text("[[empty tag]]"))
+      end
 
-        assert_no_match(/dtext-tag-does-not-exist/, format_text("[[help:nothing]]"))
+      should "title links to wikis of empty tags as having no posts" do
+        create(:tag, name: "empty_tag", post_count: 0)
+        create(:wiki_page, title: "empty_tag")
+
+        assert_equal('<p><a class="dtext-link dtext-wiki-link tag-type-0 dtext-tag-empty" href="/wiki_pages/empty_tag" title="This tag has no posts">empty tag</a></p>', format_text("[[empty tag]]"))
+      end
+
+      should "mark links to wikis without a tag as missing a tag, without a title" do
+        create(:wiki_page, title: "tagless_wiki")
+        create(:wiki_page, title: "help:tagless")
+
+        assert_equal('<p><a class="dtext-link dtext-wiki-link dtext-tag-does-not-exist" href="/wiki_pages/tagless_wiki">tagless wiki</a></p>', format_text("[[tagless wiki]]"))
+        assert_equal('<p><a class="dtext-link dtext-wiki-link" href="/wiki_pages/help%3Atagless">help:tagless</a></p>', format_text("[[help:tagless]]"))
       end
 
       should "mark links to deleted wikis as deleted" do

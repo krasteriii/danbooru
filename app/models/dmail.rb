@@ -97,10 +97,10 @@ class Dmail < ApplicationRecord
 
     def search(params, current_user)
       q = search_attributes(params, current_user: current_user)
-      parsed = parse_search_params!(params, message_matches: :string)
+      parsed = parse_search_params!(params, message_matches: :string, folder: :string)
       q = q.where_text_matches([:title, :body], parsed[:message_matches])
 
-      q = q.folder_matches(params[:folder])
+      q = q.folder_matches(parsed[:folder])
 
       q.apply_default_order(params)
     end
@@ -129,8 +129,8 @@ class Dmail < ApplicationRecord
   include FactoryMethods
   extend SearchMethods
 
-  # @param owner [User] The user whose dmails to mark as read.
-  # @return [ActiveRecord::Relation<Dmail>] The owner's dmails.
+  # @rbs owner: User -- The user whose dmails to mark as read.
+  # @rbs return: Dmail::ActiveRecord_Relation -- The owner's dmails.
   def self.mark_all_as_read(owner)
     owner.with_lock do
       owner.dmails.unread.update_all(is_read: true, updated_at: Time.zone.now)

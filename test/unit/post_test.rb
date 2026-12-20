@@ -130,10 +130,13 @@ class PostTest < ActiveSupport::TestCase
       end
 
       should "remove the post from iqdb" do
-        mock_iqdb_remove_post!(@post)
+        Danbooru.config.stubs(:iqdb_url).returns("http://localhost:5588")
+        stub_request(:delete, "http://localhost:5588/images/#{@post.id}").to_return_json(body: {})
+
         @post.expunge!
         perform_enqueued_jobs
-        assert_performed_jobs(1, only: IqdbRemovePostJob)
+
+        assert_requested(:delete, "http://localhost:5588/images/#{@post.id}")
       end
 
       context "that belongs to a pool" do
@@ -548,6 +551,117 @@ class PostTest < ActiveSupport::TestCase
 
         assert(@post.is_deleted?)
         assert_equal(1, @post.appeals.count)
+      end
+    end
+
+    context "Banning a post" do
+      should "not log a second ban when another copy of the post was already banned" do
+        post = create(:post)
+        stale_post = Post.find(post.id)
+        moderator = create(:moderator_user)
+
+        assert_difference("ModAction.post_ban.count", 1) do
+          post.ban!(moderator)
+          stale_post.ban!(moderator)
+        end
+
+        assert_equal(true, post.reload.is_banned?)
+      end
+
+      should "not log a second unban when another copy of the post was already unbanned" do
+        post = create(:post, is_banned: true)
+        stale_post = Post.find(post.id)
+        moderator = create(:moderator_user)
+
+        assert_difference("ModAction.post_unban.count", 1) do
+          post.unban!(moderator)
+          stale_post.unban!(moderator)
+        end
+
+        assert_equal(false, post.reload.is_banned?)
+      end
+    end
+
+    context "The status of a post" do
+      should "be active for a new post" do
+        assert_equal("active", create(:post).reload.status)
+      end
+
+      should "be pending for a pending post" do
+        assert_equal("pending", create(:post, is_pending: true).reload.status)
+      end
+
+      should "be pending for a new post with the status:pending metatag" do
+        assert_equal("pending", create(:post, tag_string: "tagme status:pending").reload.status)
+      end
+
+      should "be active after a pending post is approved" do
+        post = create(:post, is_pending: true)
+        create(:post_approval, post: post)
+
+        assert_equal("active", post.reload.status)
+      end
+
+      should "be flagged after the post is flagged" do
+        post = create(:post)
+        create(:post_flag, post: post)
+
+        assert_equal("flagged", post.reload.status)
+      end
+
+      should "be active after a flagged post is approved" do
+        post = create(:post)
+        create(:post_flag, post: post)
+        create(:post_approval, post: post)
+
+        assert_equal("active", post.reload.status)
+      end
+
+      should "be deleted after the post is deleted" do
+        post = create(:post)
+        create(:post_flag, post: post)
+        post.delete!("test", user: create(:moderator_user))
+
+        assert_equal("deleted", post.reload.status)
+      end
+
+      should "be appealed after a deleted post is appealed" do
+        post = create(:post, is_deleted: true)
+        create(:post_appeal, post: post)
+
+        assert_equal("appealed", post.reload.status)
+      end
+
+      should "stay appealed when an appealed post is edited" do
+        post = create(:post, is_deleted: true)
+        create(:post_appeal, post: post)
+        post.reload.update!(tag_string: "new_tag")
+
+        assert_equal("appealed", post.reload.status)
+      end
+
+      should "be active after an appealed post is undeleted" do
+        post = create(:post, is_deleted: true)
+        create(:post_appeal, post: post)
+        create(:post_approval, post: post)
+
+        assert_equal("active", post.reload.status)
+      end
+
+      should "be deleted after an appealed post is deleted again" do
+        post = create(:post, is_deleted: true)
+        create(:post_appeal, post: post)
+        post.reload.delete!("test", user: User.system)
+
+        assert_equal("deleted", post.reload.status)
+      end
+
+      should "be deleted after an expired appeal is pruned" do
+        post = create(:post, is_deleted: true)
+        create(:post_appeal, post: post, created_at: 5.days.ago)
+        PostPruner.prune!
+
+        assert_equal("deleted", post.reload.status)
       end
     end
   end
@@ -1385,6 +1499,23 @@ class PostTest < ActiveSupport::TestCase
             assert_nil(@children[0].reload.parent_id)
             assert_nil(@children[1].reload.parent_id)
             assert_nil(@children[2].reload.parent_id)
+          end
+
+          should "save the rest of the edit with invalid child:ids or -child:ids" do
+            @children = create_list(:post, 3, parent: @post)
+
+            assert_nothing_raised { @post.update!(tag_string: "aaa bbb child:foo") }
+            assert_equal("aaa bbb", @post.reload.tag_string)
+
+            assert_nothing_raised { @post.update!(tag_string: "aaa ccc -child:#{@children[0].id},bar") }
+            assert_equal("aaa ccc", @post.reload.tag_string)
+            assert_equal(@post.id, @children[0].reload.parent_id)
+          end
+
+          should "apply the metatags after an invalid -child:id" do
+            @post.update!(tag_string: "aaa -child:foo upvote:self")
+
+            assert_equal(1, @post.votes.active.positive.where(user: @user).count)
           end
 
           should "not add children with child:" do

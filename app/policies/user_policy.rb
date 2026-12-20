@@ -2,7 +2,7 @@
 
 class UserPolicy < ApplicationPolicy
   def create?
-    user.is_anonymous?
+    user.is_anonymous? && Danbooru.config.signups_enabled?.to_s.truthy?
   end
 
   def new?
@@ -18,7 +18,7 @@ class UserPolicy < ApplicationPolicy
   end
 
   def update?
-    record.id == user.id
+    record.id == user.id && !user.is_anonymous?
   end
 
   def deactivate?

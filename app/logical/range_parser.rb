@@ -36,9 +36,10 @@ class RangeParser
     new(...).parse
   end
 
-  # @param string [String] The expression to parse
-  # @param type [Symbol] The type of the expression (:enum, :integer, :float, :md5, :date, :datetime, :age, :interval, :ratio, or :filesize)
-  # @param max_items [Integer] The maximum number of items in a list
+  # @rbs string: String -- The expression to parse
+  # @rbs type: Symbol -- The type of the expression (:enum, :integer, :float, :md5, :date, :datetime, :age, :interval,
+  #   :ratio, or :filesize)
+  # @rbs max_items: Integer -- The maximum number of items in a list
   def initialize(string, type = :integer, max_items: MAX_ITEMS)
     @string = string.to_s
     @type = type
@@ -47,7 +48,7 @@ class RangeParser
   end
 
   # Parse a string expression into an operator and value.
-  # @return [(Symbol, Object)] The operator name and the value
+  # @rbs return: [Symbol, untyped] -- The operator name and the value
   def parse
     range = case string
     in _ if type == :enum
@@ -99,7 +100,7 @@ class RangeParser
 
   def items
     items = string.split(/[, ]+/, max_items + 2).compact_blank
-    raise ParseError, "too many items (max: #{max_items})" if items.size > max_items
+    raise ParseError, "Can't search for more than #{max_items} items in a list" if items.size > max_items
     items
   end
 
@@ -121,16 +122,15 @@ class RangeParser
   # Whether the value is a date without a time, which means the whole day in ranges. `..2026-11-21` ends at the end of
   # Nov 21, while `..2026-11-21T12:00` ends at noon.
   #
-  # @param string [String] A value that has already been parsed successfully with `parse_value`.
-  # @return [Boolean]
+  # @rbs string: String -- A value that has already been parsed successfully with `parse_value`.
+  # @rbs return: bool
   def whole_day?(string)
     type.in?([:date, :datetime]) && !Date._parse(string).key?(:hour)
   end
 
   # The end of a value: the next midnight for a date without a time, or the value itself otherwise.
   #
-  # @param string [String] the value to parse
-  # @return [Object] the parsed value
+  #: (String string) -> untyped
   def end_value(string)
     value = parse_value(string)
     whole_day?(string) ? value.tomorrow.beginning_of_day : value
@@ -138,9 +138,10 @@ class RangeParser
 
   # Parse a simple string value into a Ruby type.
   #
-  # @param string [String] the value to parse
-  # @return [Object] the parsed value
+  #: (String string) -> untyped
   def parse_value(string)
+    raise ParseError, "Search value can't be blank" if string.blank?
+
     case type
     when :enum
       string.downcase
@@ -155,16 +156,21 @@ class RangeParser
       DurationParser.parse(string).to_f
 
     when :md5
-      raise ParseError, "#{string} is not a valid MD5" unless string.match?(/\A[0-9a-fA-F]{32}\z/)
+      raise ParseError, "'#{string}' is not a valid MD5" unless string.match?(/\A[0-9a-fA-F]{32}\z/)
       string.downcase
 
     when :date, :datetime
+      # Plain numbers are ambiguous: `3600` could be an age in seconds, and `211105` would be a date in the year 21.
+      if type == :datetime && string.match?(/\A[+-]?\d+\.?\d*\z/)
+        raise ParseError, "'#{string}' is not a valid date. Use a date like 2021-11-05"
+      end
+
       date = Time.zone.parse(string)
-      raise ParseError, "#{string} is not a valid date" if date.nil?
-      date
+      raise ParseError, "'#{string}' is not a valid date" if date.nil?
+      clamp_time(date)
 
     when :age
-      DurationParser.parse_duration(string).ago
+      clamp_time(DurationParser.parse_duration(string).ago)
 
     when :interval
       DurationParser.parse_duration(string)
@@ -172,12 +178,12 @@ class RangeParser
     when :ratio
       # "16:9", "16/9", "1.78", ".5", "178e-2"
       number = /(?:\d{1,20}(?:\.\d{0,50})?|\.\d{1,50})(?:[eE][+-]?\d{1,2})?/
-      raise ParseError, "#{string} is not a valid ratio" unless string.match?(%r{\A[+-]?#{number}(?:[:/]#{number})?\z}o)
+      raise ParseError, "'#{string}' is not a valid ratio" unless string.match?(%r{\A[+-]?#{number}(?:[:/]#{number})?\z}o)
 
       Rational(string.tr(":", "/")).to_f.round(2) # raises ZeroDivisionError if the denominator is zero
 
     when :filesize
-      raise ParseError, "#{string} is not a valid filesize" unless string =~ /\A(\d+(?:\.\d*)?|\d*\.\d+)([kKmM]?)[bB]?\Z/
+      raise ParseError, "'#{string}' is not a valid file size" unless string =~ /\A(\d+(?:\.\d*)?|\d*\.\d+)([kKmM]?)[bB]?\Z/
 
       size = Float($1)
       unit = $2
@@ -196,7 +202,16 @@ class RangeParser
     else
       raise NotImplementedError, "unrecognized type #{type} for #{string}"
     end
-  rescue ArgumentError, ZeroDivisionError => e
-    raise ParseError, e.message
+  rescue ArgumentError, ZeroDivisionError, FloatDomainError
+    name = { float: "number", age: "duration", interval: "duration", datetime: "date", filesize: "file size" }.fetch(type, type)
+    raise ParseError, "'#{string}' is not a valid #{name}"
+  end
+
+  # Clamp a time to the years Postgres supports (4713 BC to 294276 AD), so that dates that are too far away don't raise an
+  # error. The limits are a year inside that range, to leave room for time zones and for ranges that end the next day.
+  #
+  #: (ActiveSupport::TimeWithZone time) -> ActiveSupport::TimeWithZone
+  def clamp_time(time)
+    time.clamp(Time.zone.local(-4711), Time.zone.local(294_275))
   end
 end

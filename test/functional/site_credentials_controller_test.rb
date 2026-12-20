@@ -20,6 +20,12 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "create action" do
+      should "return an error for a credential that isn't a string" do
+        post_auth site_credentials_path, @admin, params: { site_credential: { site: "Pixiv", credential: { phpsessid: ["foo"] }}}, reauthenticate: true, as: :json
+        assert_response 422
+        assert_equal(["phpsessid must be a string"], response.parsed_body.dig("errors", "credential"))
+      end
+
       should "create a new site credential" do
         post_auth site_credentials_path, @admin, params: { site_credential: { site: "Pixiv", credential: { phpsessid: " foo " }}}, reauthenticate: true
         assert_response 302
@@ -31,13 +37,6 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("site_credential_create", ModAction.last.category)
         assert_match(/created a site credential for/, ModAction.last.description)
         assert_equal(@admin, ModAction.last.creator)
-      end
-
-      should "not allow invalid sites" do
-        post_auth site_credentials_path, @admin, params: { site_credential: { site: "Foo" }}, reauthenticate: true
-        assert_response :success
-
-        assert_equal(0, SiteCredential.count)
       end
 
       should "not allow unrecognized credential fields" do

@@ -293,6 +293,14 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
         assert_redirected_to confirm_password_session_path(url: deactivate_user_path(@user))
       end
+
+      should "return 400 for an id param that is an array or hash" do
+        get_auth deactivate_users_path(id: [@user.id]), @user, reauthenticate: true
+        assert_response 400
+
+        get_auth deactivate_users_path(id: { a: @user.id }), @user, reauthenticate: true
+        assert_response 400
+      end
     end
 
     context "#destroy action" do
@@ -435,6 +443,20 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         get user_path(@user)
         assert_response :success
         assert_equal("no-store", response.headers["Cache-Control"])
+      end
+
+      should "ignore array and hash show_votes and save_data params" do
+        cookies[:post_preview_show_votes] = "true"
+
+        get user_path(@user), params: { show_votes: ["false"], save_data: ["true"] }
+        assert_response :success
+        assert_select ".post-preview-score"
+        assert_select "body[data-current-user-save-data=?]", "false"
+
+        get user_path(@user), params: { show_votes: { a: "false" }, save_data: { a: "true" }}
+        assert_response :success
+        assert_select ".post-preview-score"
+        assert_select "body[data-current-user-save-data=?]", "false"
       end
 
       should "only show the favorite count of users with private favorites to the user themselves and admins" do
@@ -715,6 +737,21 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
       end
 
+      should "show a message instead of the signup form when signups are disabled" do
+        Danbooru.config.stubs(:signups_enabled?).returns(false)
+
+        get new_user_path
+
+        assert_response :success
+        assert_select "#signup-form", count: 0
+        assert_select "#a-new p", text: "Signups are currently disabled."
+      end
+
+      should "return 400 for a user param that isn't a hash" do
+        get new_user_path, params: { user: ["x"] }
+        assert_response 400
+      end
+
       should "not pass javascript: URLs to the signup form" do
         get new_user_path(url: "javascript://www.example.com/%0Aalert(1)")
 
@@ -745,6 +782,15 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "create action" do
+      should "not create a user when signups are disabled" do
+        Danbooru.config.stubs(:signups_enabled?).returns(false)
+
+        assert_no_difference("User.count") do
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+          assert_response 403
+        end
+      end
+
       should "return an error instead of 500 for missing or invalid user params" do
         assert_no_difference("User.count") do
           post users_path, as: :json
@@ -760,6 +806,7 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_no_difference("User.count") do
           post users_path, params: { user: { name: "xxx", password: "xxxxxxx1" }}
           assert_response :success
+          assert_select "link[rel=canonical][href=?]", users_url
         end
       end
 
@@ -946,20 +993,6 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
         end
 
-        should "mark users signing up from proxies as restricted" do
-          Danbooru.config.stubs(:ip_intelligence_provider).returns("ipregistry://ipregistry-key")
-          mock_request("https://api.ipregistry.co/#{@proxy_ip}", body: { connection: { type: "hosting" }, security: { is_vpn: false }}.to_json)
-          self.remote_addr = @proxy_ip
-
-          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
-
-          assert_redirected_to User.last
-          assert_equal(false, User.last.is_member?)
-          assert_equal(true, User.last.is_restricted?)
-          assert_equal(true, User.last.requires_verification)
-          assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
-        end
-
         should "mark users signing up from a partial banned IP as restricted" do
           self.remote_addr = @valid_ip
 
@@ -975,18 +1008,36 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
         end
 
-        should "not mark users signing up from non-proxies as restricted" do
-          Danbooru.config.stubs(:ip_intelligence_provider).returns("ipregistry://ipregistry-key")
-          mock_request("https://api.ipregistry.co/#{@valid_ip}", body: { connection: { type: "isp" }, security: { is_vpn: false }}.to_json)
-          self.remote_addr = @valid_ip
+        context "with an IP intelligence provider" do
+          setup do
+            Danbooru.config.stubs(:ip_intelligence_provider).returns("ipregistry://ipregistry-key")
+          end
 
-          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+          should "mark users signing up from proxies as restricted" do
+            stub_request(:get, "https://api.ipregistry.co/#{@proxy_ip}").to_return_json(body: { connection: { type: "hosting" }, security: { is_vpn: false }})
+            self.remote_addr = @proxy_ip
 
-          assert_redirected_to User.last
-          assert_equal(true, User.last.is_member?)
-          assert_equal(false, User.last.is_restricted?)
-          assert_equal(false, User.last.requires_verification)
-          assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
+            post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+
+            assert_redirected_to User.last
+            assert_equal(false, User.last.is_member?)
+            assert_equal(true, User.last.is_restricted?)
+            assert_equal(true, User.last.requires_verification)
+            assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
+          end
+
+          should "not mark users signing up from non-proxies as restricted" do
+            stub_request(:get, "https://api.ipregistry.co/#{@valid_ip}").to_return_json(body: { connection: { type: "isp" }, security: { is_vpn: false }})
+            self.remote_addr = @valid_ip
+
+            post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+
+            assert_redirected_to User.last
+            assert_equal(true, User.last.is_member?)
+            assert_equal(false, User.last.is_restricted?)
+            assert_equal(false, User.last.requires_verification)
+            assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
+          end
         end
 
         should "mark accounts registered from an IPv4 address recently used by another login as restricted" do
@@ -1089,6 +1140,16 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
+      should "not show the Beta tab when a superadmin views another user's settings" do
+        stub_const(BetaFeature, :FEATURES, [BetaFeature.new(name: "test_feature", label: "Test feature", description: "A feature for testing.", released_to: "production")]) do
+          get_auth edit_user_path(@user), create(:superadmin_user)
+
+          assert_response :success
+          assert_select ".beta-tab", count: 0
+          assert_select "input[data-beta-feature]", count: 0
+        end
+      end
+
       should "not show the Beta tab when there aren't any beta features" do
         stub_const(BetaFeature, :FEATURES, []) do
           get_auth edit_user_path(@user), @user
@@ -1123,6 +1184,14 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         get settings_path
         assert_redirected_to login_path(url: "/settings")
       end
+
+      should "keep the tab when redirecting anonymous users to the sign in page" do
+        get settings_path(tab: "advanced")
+        assert_redirected_to login_path(url: "/settings?tab=advanced")
+
+        get settings_path(tab: ["advanced"])
+        assert_redirected_to login_path(url: "/settings")
+      end
     end
 
     context "update action" do
@@ -1131,6 +1200,44 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
         assert_redirected_to edit_user_path(@user)
         assert_equal("xyz", @user.reload.favorite_tags)
+      end
+
+      should "update the current user from the settings page" do
+        put_auth settings_path(tab: "advanced"), @user, params: { user: { favorite_tags: "xyz" }}
+
+        assert_redirected_to edit_user_path(@user)
+        assert_equal("xyz", @user.reload.favorite_tags)
+      end
+
+      should "show the error on the same tab and keep the form input when the settings are invalid" do
+        put_auth settings_path(tab: "advanced"), @user, params: { user: { favorite_tags: "tag " * 1001 }}
+
+        assert_response :success
+        assert_select ".tab-panel.advanced-tab.active-tab .notice-error", text: /Favorite tags can't have more than 1000 favorite tags/
+        assert_select ".tab-panel.advanced-tab textarea[name='user[favorite_tags]']", text: /tag tag/
+        assert_select "a.tab.basic-tab[href='/settings?tab=basic']"
+        assert_equal("", @user.reload.favorite_tags.to_s)
+      end
+
+      should "not apply the unsaved settings to the page when the settings are invalid" do
+        put_auth settings_path(tab: "advanced"), @user, params: { user: { custom_style: "body { color: red; }", favorite_tags: "tag " * 1001 }}
+
+        assert_response :success
+        assert_select "link[href*=custom_style]", count: 0
+        assert_select "textarea[name='user[custom_style]']", text: /color: red/
+      end
+
+      should "return an error when the id is an array" do
+        put_auth settings_path, @user, params: { id: [@user.id], user: { favorite_tags: "xyz" }}
+
+        assert_response 400
+        assert_equal("", @user.reload.favorite_tags.to_s)
+      end
+
+      should "not allow anonymous users to update settings" do
+        put settings_path, params: { user: { per_page: 123 }}
+
+        assert_response 403
       end
 
       should "return an error for an unknown theme" do
@@ -1160,7 +1267,7 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           @user = create(:user, enable_private_favorites: false)
           put_auth user_path(@user), @user, params: { user: { enable_private_favorites: true }}
 
-          assert_redirected_to edit_user_path(@user)
+          assert_response :success
           assert_equal(false, @user.reload.enable_private_favorites)
         end
       end

@@ -1,8 +1,6 @@
 require "test_helper"
 
 class DanbooruCLITest < ActiveSupport::TestCase
-  include IqdbTestHelper
-
   # Run a booructl command and return its stdout, stderr, and whether it succeeded.
   def booructl(*argv, stdin: "")
     success = true
@@ -1158,9 +1156,12 @@ class DanbooruCLITest < ActiveSupport::TestCase
       setup do
         @post = create(:post_with_file)
         @deleted_post = create(:post_with_file, filename: "png/test.png", is_deleted: true)
+        Danbooru.config.stubs(:iqdb_url).returns("http://localhost:5588")
       end
 
       should "fail if IQDB isn't enabled" do
+        Danbooru.config.stubs(:iqdb_url).returns(nil)
+
         _, stderr, success = booructl("iqdb", "reindex")
 
         assert_equal(false, success)
@@ -1168,30 +1169,30 @@ class DanbooruCLITest < ActiveSupport::TestCase
       end
 
       should "add all posts to IQDB, including deleted posts" do
-        mock_iqdb_enable!
-        IqdbClient.any_instance.expects(:add_post).with(@post)
-        IqdbClient.any_instance.expects(:add_post).with(@deleted_post)
+        stub_request(:post, %r{localhost:5588/}).to_return_json(body: {})
 
         stdout, _, success = booructl("iqdb", "reindex")
 
         assert_equal(true, success)
         assert_match(/post ##{@post.id}/, stdout)
         assert_match(/post ##{@deleted_post.id}/, stdout)
+        assert_requested(:post, "http://localhost:5588/images/#{@post.id}")
+        assert_requested(:post, "http://localhost:5588/images/#{@deleted_post.id}")
       end
 
       should "only add posts matching the search" do
-        mock_iqdb_enable!
-        IqdbClient.any_instance.expects(:add_post).with(@post).once
-        IqdbClient.any_instance.expects(:add_post).with(@deleted_post).never
+        stub_request(:post, %r{localhost:5588/}).to_return_json(body: {})
 
         _, _, success = booructl("iqdb", "reindex", "id:#{@post.id}")
+
         assert_equal(true, success)
+        assert_requested(:post, "http://localhost:5588/images/#{@post.id}")
+        assert_not_requested(:post, "http://localhost:5588/images/#{@deleted_post.id}")
       end
 
       should "work when processing posts in parallel" do
         # Outside of tests, parallel_find_each processes records in parallel instead of falling back to find_each.
         ApplicationRecord.connection.stubs(:transaction_open?).returns(false)
-        mock_iqdb_enable!
 
         stdout, _, success = booructl("iqdb", "reindex", "--dry-run")
 
@@ -1201,13 +1202,77 @@ class DanbooruCLITest < ActiveSupport::TestCase
       end
 
       should "not change anything in dry run mode" do
-        mock_iqdb_enable!
-        IqdbClient.any_instance.expects(:add_post).never
-
         stdout, _, success = booructl("iqdb", "reindex", "--dry-run")
 
         assert_equal(true, success)
         assert_match(/post ##{@post.id}/, stdout)
+        assert_not_requested(:any, %r{localhost:5588/})
+      end
+    end
+
+    context "dtext reindex command" do
+      setup do
+        @forum_post = create(:forum_post, body: "https://alt.example.com/forum_topics/1234")
+        @wiki_page = create(:wiki_page, body: "https://alt.example.com/wiki_pages/touhou [[kantai collection]]")
+        @pool = as(create(:user)) { create(:pool, description: "https://alt.example.com/wiki_pages/azur_lane") }
+        Danbooru.config.stubs(:alternate_domains).returns(["alt.example.com"])
+      end
+
+      should "update the links of forum posts, wiki pages, and pools" do
+        stdout, _, success = booructl("dtext", "reindex")
+
+        assert_equal(true, success)
+        assert_match(/forum post ##{@forum_post.id}/, stdout)
+        assert_match(/wiki page ##{@wiki_page.id}/, stdout)
+        assert_match(/pool ##{@pool.id}/, stdout)
+        assert_equal([%w[forum_topic_link 1234]], @forum_post.dtext_links.reload.pluck(:link_type, :link_target))
+        assert_equal([%w[wiki_link kantai_collection], %w[wiki_link touhou]], @wiki_page.dtext_links.reload.pluck(:link_type, :link_target).sort)
+        assert_equal([%w[wiki_link azur_lane]], @pool.dtext_links.reload.pluck(:link_type, :link_target))
+      end
+
+      should "not recreate links that have not changed" do
+        wiki_page = create(:wiki_page, body: "[[touhou]] https://www.pixiv.net")
+        link_ids = wiki_page.dtext_links.reload.pluck(:id).sort
+
+        _, _, success = booructl("dtext", "reindex")
+
+        assert_equal(true, success)
+        assert_equal(link_ids, wiki_page.dtext_links.reload.pluck(:id).sort)
+      end
+
+      should "only reindex the given type of record" do
+        stdout, _, success = booructl("dtext", "reindex", "--type", "wiki")
+
+        assert_equal(true, success)
+        assert_no_match(/forum post|pool/, stdout)
+        assert_equal([%w[wiki_link kantai_collection], %w[wiki_link touhou]], @wiki_page.dtext_links.reload.pluck(:link_type, :link_target).sort)
+        assert_equal([%w[external_link https://alt.example.com/forum_topics/1234]], @forum_post.dtext_links.reload.pluck(:link_type, :link_target))
+      end
+
+      should "fail for an invalid type" do
+        _, stderr, success = booructl("dtext", "reindex", "--type", "comment")
+
+        assert_equal(false, success)
+        assert_match(/Expected .--type. to be one of all, forum, wiki, pool/, stderr)
+      end
+
+      should "only reindex records containing the text" do
+        other_post = create(:forum_post, body: "https://alt.example.com/forum_topics/5678 100%_done")
+
+        stdout, _, success = booructl("dtext", "reindex", "100%_DONE")
+
+        assert_equal(true, success)
+        assert_equal("forum post ##{other_post.id}\n", stdout)
+        assert_equal([%w[forum_topic_link 5678]], other_post.dtext_links.reload.pluck(:link_type, :link_target))
+        assert_equal([%w[external_link https://alt.example.com/forum_topics/1234]], @forum_post.dtext_links.reload.pluck(:link_type, :link_target))
+      end
+
+      should "not update anything with --dry-run" do
+        stdout, _, success = booructl("dtext", "reindex", "--dry-run")
+
+        assert_equal(true, success)
+        assert_match(/forum post ##{@forum_post.id}/, stdout)
+        assert_equal([%w[external_link https://alt.example.com/forum_topics/1234]], @forum_post.dtext_links.reload.pluck(:link_type, :link_target))
       end
     end
   end

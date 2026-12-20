@@ -131,6 +131,13 @@ class MediaAssetTest < ActiveSupport::TestCase
         assert_tag_match([@asset1], "ratio:#{@asset1.image_width.to_f / @asset1.image_height}")
       end
 
+      should "not fail for the ratio: metatag when an asset has a height of 0" do
+        @asset2.update_columns(image_width: 0, image_height: 0) # rubocop:disable Rails/SkipsModelValidations
+
+        assert_tag_match([@asset1], "ratio:9:16")
+        assert_tag_match([], "ratio:16:9")
+      end
+
       should "return assets for the filesize: metatag" do
         assert_tag_match([@asset1], "filesize:1mb")
       end
@@ -174,6 +181,11 @@ class MediaAssetTest < ActiveSupport::TestCase
       should "return nothing for searches with too many terms" do
         assert_tag_match([@asset1], (1..9).map { "nomatch#{it}" }.push("rating:g").join(" or "))
         assert_tag_match([], (1..10).map { "nomatch#{it}" }.push("rating:g").join(" or "))
+      end
+
+      should "raise an error for invalid metatag values" do
+        assert_raises(Searchable::SearchError) { MediaAsset.ai_tags_match("-id:foo", current_user: User.anonymous) }
+        assert_raises(Searchable::SearchError) { MediaAsset.ai_tags_match("solo,foo%", current_user: User.anonymous) }
       end
 
       should "not limit the number of terms in ai_tags_match?" do

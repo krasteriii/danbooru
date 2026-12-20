@@ -48,6 +48,14 @@ class ApplicationControllerTest < ActionDispatch::IntegrationTest
       assert_response 200
     end
 
+    should "keep the params in links for a POST request overridden to be a GET request" do
+      create_list(:tag, 2)
+      post tags_path, params: { limit: 1 }, headers: { "X-Http-Method-Override": "GET" }
+
+      assert_response 200
+      assert_select "a.paginator-next[href=?]", tags_path(limit: 1, page: 2)
+    end
+
     should "return 422 for search params with the wrong type" do
       get artists_path(search: { is_deleted: "abc" }), as: :json
       assert_response 422
@@ -66,6 +74,63 @@ class ApplicationControllerTest < ActionDispatch::IntegrationTest
       get_auth new_forum_post_path(post_id: ["1"], format: :json), create(:user)
       assert_response 400
       assert_equal("param is missing or the value is empty or invalid: post_id", response.parsed_body["message"])
+    end
+
+    should "return 422 for an array attribute that isn't a string or array" do
+      user = create(:builder_user, created_at: 2.weeks.ago)
+      pool = as(user) { create(:pool, post_ids: [create(:post).id]) }
+
+      put_auth pool_path(pool), user, params: { pool: { post_ids: true }}, as: :json
+      assert_response 422
+      assert_equal("post_ids must be a string or an array", response.parsed_body["message"])
+      assert_equal(1, pool.reload.post_ids.size)
+
+      post_auth artists_path, user, params: { artist: { name: "test", other_names_string: 123 }}, as: :json
+      assert_response 422
+      assert_equal("other_names must be a string", response.parsed_body["message"])
+    end
+
+    should "return 422 for a number that is too large for the database" do
+      post_auth pools_path, create(:builder_user), params: { pool: { name: "test", category: "series", post_ids: ["99999999999999999999"] }}, as: :json
+      assert_response 422
+      assert_equal("Number is out of range.", response.parsed_body["message"])
+    end
+
+    should "not fail for an only param that isn't a string" do
+      post_auth favorites_path, create(:user), params: { post_id: create(:post).id, only: true }, as: :json
+      assert_response 201
+    end
+
+    should "ignore params with the same names as Rails URL options" do
+      create(:post)
+
+      get "/posts?_recall=x"
+      assert_response :success
+
+      get "/posts?use_route[]=x"
+      assert_response :success
+
+      get "/posts?controller=x&action=x"
+      assert_response :success
+
+      get "/posts?path_params[x]=1&user=x&password=x&only_path=false"
+      assert_response :success
+    end
+
+    should "keep params with the same names as Rails URL options in links on the page" do
+      create_list(:tag, 3)
+
+      get "/tags?limit=1&user=x&password=y&path_params[z]=1&anchor=w"
+      assert_response :success
+      assert_select "a.paginator-next[href=?]", "/tags?anchor=w&limit=1&page=2&password=y&path_params%5Bz%5D=1&user=x"
+    end
+
+    should "keep the route's params in links on the page" do
+      create_list(:tag, 3)
+
+      get "/tags.html?limit=1&controller=x&action=x"
+      assert_response :success
+      assert_select "a.paginator-next[href=?]", "/tags.html?limit=1&page=2"
     end
 
     should "return 400 for a page or limit param that isn't a string or integer" do
@@ -119,7 +184,7 @@ class ApplicationControllerTest < ActionDispatch::IntegrationTest
       post_auth post_disapprovals_path, create(:approver), params: { post_disapproval: ["x"] }, as: :json
       assert_response 400
 
-      post dmca_path, params: { dmca: "x" }
+      post dmca_path, params: { dmca_request: "x" }
       assert_response 400
 
       post_auth upgrade_upgrade_codes_path, user, params: { upgrade_code: "x" }, as: :json
@@ -869,12 +934,13 @@ class ApplicationControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "not let them change the URLs of links on the page" do
-        ["/tags?limit=1&#{@query}", "/wiki_page_versions?search[title]=x&#{@query}", "/posts?#{@query}"].each do |path|
+        ["/tags?limit=1&#{@query}", "/wiki_page_versions?search[title]=x&#{@query}", "/posts?#{@query}", "/post_versions?#{@query}"].each do |path|
           get_auth path, @user
 
           assert_response :success
           hrefs = css_select("a[href], link[rel=canonical]").pluck("href")
-          assert_empty(hrefs.grep(/alert|1337/), "#{path} contains an unsafe link")
+          # The params are harmless in the query string, but not in the rest of the URL.
+          assert_empty(hrefs.map { |href| href.split("?").first.to_s }.grep(/alert|1337/), "#{path} contains an unsafe link")
         end
       end
 
@@ -1247,8 +1313,8 @@ class ApplicationControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  # @param fields [Hash<String, (String, String)>] A hash of field names to [content type, value] pairs.
-  # @return [String] A multipart/form-data body with the boundary "xyz".
+  # @rbs fields: Hash[String, [String, String]] -- A hash of field names to [content type, value] pairs.
+  # @rbs return: String -- A multipart/form-data body with the boundary "xyz".
   def multipart_body(fields)
     parts = fields.map do |name, (content_type, value)|
       "--xyz\r\nContent-Disposition: form-data; name=\"#{name}\"\r\nContent-Type: #{content_type}\r\n\r\n".b + value.b + "\r\n".b

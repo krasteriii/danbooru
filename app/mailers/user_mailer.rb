@@ -37,7 +37,7 @@ class UserMailer < ApplicationMailer
 
   # The email sent when a user logs in from a new location and needs to verify it.
   #
-  # @param user_event [UserEvent] The login event that triggered this email.
+  # @rbs user_event: UserEvent -- The login event that triggered this email.
   def login_verification(user_event)
     @user_event = user_event
     @user = user_event.user
@@ -94,11 +94,10 @@ class UserMailer < ApplicationMailer
 
     message = mail(
       from: Danbooru.config.dmca_email,
-      to: @dmca.submitter_email,
+      to: @dmca.submitter_email.to_s,
       subject: "DMCA notice received",
     )
-    email_address = Danbooru::EmailAddress.parse(@dmca.submitter_email)
-    message.perform_deliveries = email_address.present? && !email_address.undeliverable?
+    message.perform_deliveries = @dmca.submitter_email.present? && !@dmca.submitter_email.undeliverable?
     message
   end
 end

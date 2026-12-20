@@ -46,7 +46,7 @@ class UsersController < ApplicationController
     @user = authorize CurrentUser.user
 
     if @user.is_anonymous?
-      redirect_to login_path(url: settings_path)
+      redirect_to login_path(url: helpers.current_path_with(tab: params[:tab]))
     else
       params[:action] = "edit"
       respond_with(@user, template: "users/edit")
@@ -77,11 +77,19 @@ class UsersController < ApplicationController
   end
 
   def update
-    @user = authorize User.find(params[:id])
+    if params[:id].present?
+      @user = authorize User.find(params.expect(:id))
+    else
+      authorize CurrentUser.user
+      @user = User.find(CurrentUser.user.id)
+    end
+
     @user.update(permitted_attributes(@user))
 
     respond_with(@user, notice: "Settings updated") do |format|
-      format.html { redirect_back fallback_location: edit_user_path(@user) }
+      if @user.errors.none?
+        format.html { redirect_back fallback_location: edit_user_path(@user) }
+      end
     end
   end
 
@@ -97,7 +105,7 @@ class UsersController < ApplicationController
 
   def deactivate
     if params[:id].present?
-      @user = authorize User.find(params[:id])
+      @user = authorize User.find(params.expect(:id))
     else
       @user = authorize CurrentUser.user
     end

@@ -5,6 +5,29 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
     should "work for anonymous users" do
       get dmca_path
       assert_response :success
+      assert_select "input[type='checkbox'][name='dmca_request[perjury_agree]'][required]:not([checked])"
+      assert_select "input[type='checkbox'][name='dmca_request[good_faith_agree]'][required]:not([checked])"
+    end
+
+    should "prefill the form from the URL" do
+      get dmca_path, params: { dmca_request: { submitter_name: "Jane Doe", infringing_urls: "https://danbooru.donmai.us/posts/1" }}
+
+      assert_response :success
+      assert_select "input[name='dmca_request[submitter_name]'][value='Jane Doe']"
+      assert_select "textarea[name='dmca_request[infringing_urls]']", text: "https://danbooru.donmai.us/posts/1"
+    end
+
+    should "not prefill the signature or the agreements from the URL" do
+      get dmca_path, params: { dmca_request: { signature: "Jane Doe" }}
+      assert_response 403
+
+      get dmca_path, params: { dmca_request: { perjury_agree: "1", good_faith_agree: "1" }}
+      assert_response 403
+    end
+
+    should "return 400 for a malformed dmca_request param" do
+      get dmca_path, params: { dmca_request: "not a hash" }
+      assert_response 400
     end
   end
 
@@ -26,19 +49,19 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         proof: "source: me",
         signature: "John Doe",
       }
-      @agreements = { perjury_agree: "on", good_faith_agree: "on" }
+      @agreements = { perjury_agree: "1", good_faith_agree: "1" }
       Danbooru.config.stubs(:dmca_email).returns("dmca@danbooru.example.com")
       Danbooru::EmailAddress.any_instance.stubs(:undeliverable?).returns(false)
     end
 
     should "create a pending DMCA request and email it to the DMCA address and a confirmation to the submitter in the background" do
-      post dmca_path, params: { dmca: @valid_dmca, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
 
       assert_response :success
       assert_equal("no-store", response.headers["Cache-Control"])
       dmca_request = DmcaRequest.last
       assert_equal("pending", dmca_request.status)
-      assert_equal(@valid_dmca, dmca_request.attributes.symbolize_keys.slice(*@valid_dmca.keys))
+      assert_equal({ **@valid_dmca, submitter_email: Danbooru::EmailAddress.new(@valid_dmca[:submitter_email]) }, dmca_request.attributes.symbolize_keys.slice(*@valid_dmca.keys))
 
       assert_emails 0
       assert_no_match(/test@gmail\.com/, enqueued_jobs.pluck(:args).to_json)
@@ -55,10 +78,10 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
 
     should "not send an email to fake addresses" do
       Danbooru::EmailAddress.any_instance.stubs(:undeliverable?).returns(true)
-      post dmca_path, params: { dmca: { **@valid_dmca, submitter_email: "fake@example.com" }, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: "fake@example.com", **@agreements }}
 
       assert_response :success
-      assert_equal("fake@example.com", DmcaRequest.last.submitter_email)
+      assert_equal("fake@example.com", DmcaRequest.last.submitter_email.to_s)
 
       perform_enqueued_jobs
       assert_equal([["dmca@danbooru.example.com"]], ActionMailer::Base.deliveries.map(&:to))
@@ -68,27 +91,63 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
       Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
 
       3.times do
-        post dmca_path, params: { dmca: @valid_dmca, **@agreements }
+        post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
         assert_response :success
       end
 
-      post dmca_path, params: { dmca: { **@valid_dmca, submitter_name: "Jane Doe" }, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_name: "Jane Doe", **@agreements }}
       assert_response 429
       assert_equal(3, DmcaRequest.count)
       assert_select "#notice", text: /too many DMCA notices/
-      assert_select "input[name='dmca[submitter_name]'][value='Jane Doe']"
-      assert_select "textarea[name='dmca[infringing_urls]']", text: /2\.html/
+      assert_select "input[name='dmca_request[submitter_name]'][value='Jane Doe']"
+      assert_select "textarea[name='dmca_request[infringing_urls]']", text: /2\.html/
+    end
+
+    should "allow 3 DMCA notices every 5 minutes" do
+      Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+      freeze_time
+
+      3.times do
+        post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
+        assert_response :success
+      end
+
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
+      assert_response 429
+      assert_select "#notice", text: /Wait a few minutes/
+
+      travel 5.minutes
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
+      assert_response :success
     end
 
     should "not consume rate limit tokens on validation errors" do
       Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
 
       4.times do
-        post dmca_path, params: { dmca: { **@valid_dmca, submitter_email: "not an email" }, **@agreements }
+        post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: "not an email", **@agreements }}
         assert_response 422
       end
 
-      post dmca_path, params: { dmca: @valid_dmca, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
+      assert_response :success
+    end
+
+    should "rate limit invalid DMCA requests separately" do
+      Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+      freeze_time
+
+      5.times do
+        post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: "not an email", **@agreements }}
+        assert_response 422
+      end
+
+      post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: "not an email", **@agreements }}
+      assert_response 429
+      assert_select "#notice", text: /submitting too fast. Wait a few seconds/
+      assert_select "input[name='dmca_request[submitter_email]'][value='not an email']"
+
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
       assert_response :success
     end
 
@@ -98,7 +157,7 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
       emails = %w[test@gmail.com t.e.s.t@gmail.com test+1@gmail.com test@googlemail.com]
       emails.each_with_index do |email, i|
         reset!
-        post dmca_path, params: { dmca: { **@valid_dmca, submitter_email: email }, **@agreements }, headers: { "REMOTE_ADDR" => "1.2.#{i + 1}.1" }
+        post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: email, **@agreements }}, headers: { "REMOTE_ADDR" => "1.2.#{i + 1}.1" }
         assert_response :success
       end
 
@@ -106,6 +165,20 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
       recipients = ActionMailer::Base.deliveries.map(&:to)
       assert_equal(4, recipients.count(["dmca@danbooru.example.com"]))
       assert_equal(3, recipients.count { |to| to != ["dmca@danbooru.example.com"] })
+    end
+
+    should "accept a solved captcha, which can only be verified once" do
+      Danbooru.config.stubs(:captcha_site_key).returns("site-key")
+      Danbooru.config.stubs(:captcha_secret_key).returns("secret-key")
+      CaptchaService.any_instance.stubs(:request).returns(
+        { "success" => true, "hostname" => "www.example.com" },
+        { "success" => false, "error-codes" => ["timeout-or-duplicate"] },
+      )
+
+      post dmca_path, params: { "dmca_request" => { **@valid_dmca, **@agreements }, "cf-turnstile-response" => "token" }
+
+      assert_response :success
+      assert_equal(1, DmcaRequest.count)
     end
 
     should "verify the captcha when enabled" do
@@ -117,30 +190,25 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
       assert_response :success
       assert_select ".cf-turnstile[data-action='dmca']"
 
-      post dmca_path, params: { dmca: @valid_dmca, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}
       assert_response 422
       assert_equal(0, DmcaRequest.count)
       assert_enqueued_emails 0
       assert_select "#notice", text: /captcha wasn't completed/
-      assert_select "input[name='dmca[submitter_name]'][value='John Doe']"
-      assert_select "textarea[name='dmca[infringing_urls]']", text: /2\.html/
-      assert_select "textarea[name='dmca[proof]']", text: "source: me"
+      assert_select "input[name='dmca_request[submitter_name]'][value='John Doe']"
+      assert_select "textarea[name='dmca_request[infringing_urls]']", text: /2\.html/
+      assert_select "textarea[name='dmca_request[proof]']", text: "source: me"
     end
 
-    should "require both legal agreement checkboxes" do
-      post dmca_path, params: { dmca: @valid_dmca }
+    should "show the form again for a missing complaint" do
+      post dmca_path
 
       assert_response 422
       assert_equal(0, DmcaRequest.count)
-      assert_select "#notice", text: /perjury statement/
-      assert_select "#notice", text: /good faith statement/
     end
 
-    should "return 400 for a missing or malformed complaint" do
-      post dmca_path
-      assert_response 400
-
-      post dmca_path, params: { dmca: "not a hash" }
+    should "return 400 for a malformed complaint" do
+      post dmca_path, params: { dmca_request: "not a hash" }
       assert_response 400
 
       assert_equal(0, DmcaRequest.count)
@@ -148,7 +216,7 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     should "return 403 for non-scalar attributes" do
-      post dmca_path, params: { dmca: { **@valid_dmca, submitter_name: ["array"] }, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_name: ["array"], **@agreements }}
       assert_response 403
 
       assert_equal(0, DmcaRequest.count)
@@ -156,25 +224,25 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     should "reject non-HTML formats" do
-      post "/dmca.json", params: { dmca: @valid_dmca, **@agreements }
+      post "/dmca.json", params: { dmca_request: { **@valid_dmca, **@agreements }}
 
       assert_response 404
       assert_equal(0, DmcaRequest.count)
       assert_enqueued_emails 0
 
-      post "/dmca.xml", params: { dmca: @valid_dmca, **@agreements }
+      post "/dmca.xml", params: { dmca_request: { **@valid_dmca, **@agreements }}
 
       assert_response 404
       assert_equal(0, DmcaRequest.count)
       assert_enqueued_emails 0
 
-      post dmca_path, params: { dmca: @valid_dmca, **@agreements }, headers: { "Accept" => "application/json" }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}, headers: { "Accept" => "application/json" }
 
       assert_response 406
       assert_equal(0, DmcaRequest.count)
       assert_enqueued_emails 0
 
-      post dmca_path, params: { dmca: @valid_dmca, **@agreements }, headers: { "Accept" => "application/xml" }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, **@agreements }}, headers: { "Accept" => "application/xml" }
 
       assert_response 406
       assert_equal(0, DmcaRequest.count)
@@ -182,7 +250,7 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     should "not allow setting the status" do
-      post dmca_path, params: { dmca: { **@valid_dmca, status: "handled" }, **@agreements }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, status: "handled", **@agreements }}
 
       assert_response 403
       assert_equal(0, DmcaRequest.count)
@@ -190,25 +258,25 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     should "show the errors and keep the submitted values when the request is invalid" do
-      post dmca_path, params: { dmca: { **@valid_dmca, submitter_email: "not an email" }, perjury_agree: "on" }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, submitter_email: "not an email", perjury_agree: "1" }}
 
       assert_response 422
       assert_equal(0, DmcaRequest.count)
       assert_enqueued_emails 0
 
       assert_select "#notice", text: /Email is invalid/
-      assert_select "input[name='dmca[submitter_name]'][value='John Doe']"
-      assert_select "input[name='dmca[submitter_email]'][value='not an email']"
-      assert_select "textarea[name='dmca[address]']", text: "123 Fake Street"
-      assert_select "textarea[name='dmca[infringing_urls]']", text: /2\.html/
-      assert_select "textarea[name='dmca[proof]']", text: "source: me"
-      assert_select "input[name='perjury_agree'][checked]"
-      assert_select "input[name='good_faith_agree'][checked]", count: 0
+      assert_select "input[name='dmca_request[submitter_name]'][value='John Doe']"
+      assert_select "input[name='dmca_request[submitter_email]'][value='not an email']"
+      assert_select "textarea[name='dmca_request[address]']", text: "123 Fake Street"
+      assert_select "textarea[name='dmca_request[infringing_urls]']", text: /2\.html/
+      assert_select "textarea[name='dmca_request[proof]']", text: "source: me"
+      assert_select "input[type='checkbox'][name='dmca_request[perjury_agree]'][checked]"
+      assert_select "input[type='checkbox'][name='dmca_request[good_faith_agree]'][checked]", count: 0
 
-      post dmca_path, params: { dmca: @valid_dmca, perjury_agree: "false", good_faith_agree: "0" }
+      post dmca_path, params: { dmca_request: { **@valid_dmca, perjury_agree: "false", good_faith_agree: "0" }}
       assert_response 422
-      assert_select "input[name='perjury_agree'][checked]", count: 0
-      assert_select "input[name='good_faith_agree'][checked]", count: 0
+      assert_select "input[type='checkbox'][name='dmca_request[perjury_agree]'][checked]", count: 0
+      assert_select "input[type='checkbox'][name='dmca_request[good_faith_agree]'][checked]", count: 0
     end
   end
 
@@ -254,34 +322,46 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_response 422
       end
 
-      should "support searching by infringing URL" do
+      should "return 422 when searching by an invalid email" do
+        @dmca_request.update!(status: :handled, created_at: DmcaRequest::PERSONAL_INFO_RETENTION.ago - 1.day, updater: @superadmin)
+        DmcaRequest.prune!
+
+        get_auth dmca_requests_path(search: { submitter_email: "not an email" }, format: :json), @superadmin, reauthenticate: true
+        assert_response 422
+        assert_equal("submitter_email has an invalid value", response.parsed_body["message"])
+
+        get_auth dmca_requests_path(search: { submitter_email: "someone@example.com" }), @superadmin, reauthenticate: true
+        assert_response :success
+      end
+
+      should "support searching by infringing URLs" do
         other = create(:dmca_request, infringing_urls: "https://danbooru.donmai.us/posts/1234\nhttps://example.org/foo_bar%20baz")
 
-        get_auth dmca_requests_path(search: { infringing_url: "https://danbooru.donmai.us/posts/1234" }), @superadmin, reauthenticate: true
+        get_auth dmca_requests_path(search: { infringing_urls_ilike: "*https://danbooru.donmai.us/posts/1234*" }), @superadmin, reauthenticate: true
         assert_response :success
         assert_select "tr#dmca-request-#{other.id}"
         assert_select "tr#dmca-request-#{@dmca_request.id}", count: 0
 
-        get_auth dmca_requests_path(search: { infringing_url: "posts/1234" }), @superadmin, reauthenticate: true
+        get_auth dmca_requests_path(search: { infringing_urls_ilike: "*POSTS/1234*" }), @superadmin, reauthenticate: true
         assert_response :success
         assert_select "tr#dmca-request-#{other.id}"
         assert_select "tr#dmca-request-#{@dmca_request.id}", count: 0
 
-        get_auth dmca_requests_path(search: { infringing_url: "foo_bar%20" }), @superadmin, reauthenticate: true
+        get_auth dmca_requests_path(search: { infringing_urls_ilike: "*foo_bar%20*" }), @superadmin, reauthenticate: true
         assert_response :success
         assert_select "tr#dmca-request-#{other.id}"
         assert_select "tr#dmca-request-#{@dmca_request.id}", count: 0
 
-        get_auth dmca_requests_path(search: { infringing_url: "____" }), @superadmin, reauthenticate: true
+        get_auth dmca_requests_path(search: { infringing_urls_ilike: "*____*" }), @superadmin, reauthenticate: true
         assert_response :success
         assert_select "tr#dmca-request-#{other.id}", count: 0
         assert_select "tr#dmca-request-#{@dmca_request.id}", count: 0
 
-        get_auth dmca_requests_path(search: { infringing_url: { x: 1 }}), @superadmin, reauthenticate: true
+        get_auth dmca_requests_path(search: { infringing_urls_ilike: { x: 1 }}), @superadmin, reauthenticate: true
         assert_response 422
       end
 
-      should "render requests with purged personal info" do
+      should "render requests with redacted personal info" do
         @dmca_request.update!(status: :handled, created_at: DmcaRequest::PERSONAL_INFO_RETENTION.ago - 1.day, updater: @superadmin)
         DmcaRequest.prune!
         get_auth dmca_requests_path, @superadmin, reauthenticate: true
@@ -352,7 +432,7 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_select "a[href='#{post_path(post)}']"
       end
 
-      should "render for a request with purged personal info" do
+      should "render for a request with redacted personal info" do
         @dmca_request.update!(status: :handled, created_at: DmcaRequest::PERSONAL_INFO_RETENTION.ago - 1.day, updater: @superadmin)
         DmcaRequest.prune!
         get_auth dmca_request_path(@dmca_request), @superadmin, reauthenticate: true
@@ -394,6 +474,35 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
       end
 
+      should "show a button to ban the request's unbanned posts" do
+        post = create(:post)
+        banned_post = create(:post, is_banned: true)
+        dmca_request = create(:dmca_request, infringing_urls: "#{Routes.post_url(post)}\n#{Routes.post_url(banned_post)}")
+
+        get_auth dmca_request_path(dmca_request), @superadmin, reauthenticate: true
+        assert_select "button:not([disabled])", text: "Mark as Handled"
+        assert_select "button:not([disabled])", text: "Ban 1 post"
+
+        post.ban!(@superadmin)
+        get_auth dmca_request_path(dmca_request), @superadmin, reauthenticate: true
+        assert_select "button[disabled]", text: "All posts banned"
+      end
+
+      should "not show the ban button when the request is rejected" do
+        dmca_request = create(:dmca_request, infringing_urls: Routes.post_url(create(:post)), status: :rejected)
+        get_auth dmca_request_path(dmca_request), @superadmin, reauthenticate: true
+
+        assert_response :success
+        assert_select "button", text: /Ban/, count: 0
+      end
+
+      should "not show the ban button when the request has no posts" do
+        get_auth dmca_request_path(@dmca_request), @superadmin, reauthenticate: true
+
+        assert_response :success
+        assert_select "button", text: /Ban/, count: 0
+      end
+
       should "render json and reject xml for the superadmin" do
         get_auth dmca_request_path(@dmca_request, format: :json), @superadmin, reauthenticate: true
         assert_response :success
@@ -414,6 +523,79 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
       end
     end
 
+    context "ban action" do
+      setup do
+        @post = create(:post)
+        @dmca_request = create(:dmca_request, infringing_urls: Routes.post_url(@post))
+      end
+
+      should "ban the request's posts in the background without changing its status" do
+        post_auth ban_dmca_request_path(@dmca_request), @superadmin, reauthenticate: true
+
+        assert_redirected_to dmca_request_path(@dmca_request)
+        assert_equal("Banning 1 post", flash[:notice])
+        assert_equal("pending", @dmca_request.reload.status)
+        assert_equal(false, @post.reload.is_banned?)
+
+        perform_enqueued_jobs
+        assert_equal(true, @post.reload.is_banned?)
+        assert_equal(@superadmin, ModAction.post_ban.last.creator)
+      end
+
+      should "not ban the posts of a rejected request" do
+        @dmca_request.update!(status: :rejected, updater: @superadmin)
+        post_auth ban_dmca_request_path(@dmca_request), @superadmin, reauthenticate: true
+
+        assert_redirected_to dmca_request_path(@dmca_request)
+        assert_equal("Posts can't be banned from a rejected DMCA request", flash[:notice])
+        assert_no_enqueued_jobs(only: BanDmcaRequestPostsJob)
+      end
+
+      should "work for json requests" do
+        post_auth ban_dmca_request_path(@dmca_request, format: :json), @superadmin, reauthenticate: true
+        assert_response :success
+        assert_enqueued_jobs(1, only: BanDmcaRequestPostsJob)
+
+        @dmca_request.update!(status: :rejected, updater: @superadmin)
+        post_auth ban_dmca_request_path(@dmca_request, format: :json), @superadmin, reauthenticate: true
+        assert_response 422
+        assert_enqueued_jobs(1, only: BanDmcaRequestPostsJob)
+      end
+
+      should "require reauthentication" do
+        post_auth ban_dmca_request_path(@dmca_request), @superadmin
+
+        assert_redirected_to confirm_password_session_path(url: ban_dmca_request_path(@dmca_request))
+        assert_no_enqueued_jobs(only: BanDmcaRequestPostsJob)
+      end
+
+      should "not allow anonymous users, members, or admins to ban the request's posts" do
+        post ban_dmca_request_path(@dmca_request)
+        assert_response 403
+
+        post_auth ban_dmca_request_path(@dmca_request), create(:user), reauthenticate: true
+        assert_response 403
+
+        post_auth ban_dmca_request_path(@dmca_request), @admin, reauthenticate: true
+        assert_response 403
+
+        assert_no_enqueued_jobs(only: BanDmcaRequestPostsJob)
+      end
+
+      should "reject XML and unknown formats" do
+        post_auth ban_dmca_request_path(@dmca_request, format: :xml), @superadmin, reauthenticate: true
+        assert_response 406
+
+        post_auth ban_dmca_request_path(@dmca_request, format: :foo), @superadmin, reauthenticate: true
+        assert_response 406
+      end
+
+      should "return 404 for a request that doesn't exist" do
+        post_auth ban_dmca_request_path(0), @superadmin, reauthenticate: true
+        assert_response 404
+      end
+    end
+
     context "update action" do
       should "allow the superadmin to mark a request as handled" do
         put_auth dmca_request_path(@dmca_request), @superadmin, params: { dmca_request: { status: "handled" }}, reauthenticate: true
@@ -423,6 +605,15 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("dmca_request_handled", ModAction.last.category)
         assert_equal(@superadmin, ModAction.last.creator)
         assert_equal(@dmca_request, ModAction.last.subject)
+      end
+
+      should "not ban the request's posts" do
+        post = create(:post)
+        dmca_request = create(:dmca_request, infringing_urls: Routes.post_url(post))
+
+        put_auth dmca_request_path(dmca_request), @superadmin, params: { ban_posts: "true" }, reauthenticate: true
+
+        assert_no_enqueued_jobs(only: BanDmcaRequestPostsJob)
       end
 
       should "redirect back to the previous page with search params preserved" do
@@ -448,7 +639,7 @@ class DmcaRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(@dmca_request, ModAction.last.subject)
       end
 
-      should "allow the superadmin to update a purged request" do
+      should "allow the superadmin to update a redacted request" do
         @dmca_request.update!(status: :handled, created_at: DmcaRequest::PERSONAL_INFO_RETENTION.ago - 1.day, updater: @superadmin)
         DmcaRequest.prune!
 

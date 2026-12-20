@@ -125,7 +125,7 @@
 
         <% if @post.can_have_notes? %>
           <li id="post-option-add-note">
-            <%= link_to "Add note", "#", id: "translate", "data-shortcut": "n" %>
+            <%= link_to "Add note", new_note_path(note: { post_id: @post.id }), id: "translate", "data-shortcut": "n" %>
           </li>
         <% end %>
 
@@ -315,11 +315,7 @@
     <% end %>
   </section>
 
-  <% if @post.artist_commentary && @post.artist_commentary.any_field_present? %>
-    <div id="artist-commentary">
-      <%= render "artist_commentaries/show", :artist_commentary => @post.artist_commentary %>
-    </div>
-  <% end %>
+  <%= render ArtistCommentaryComponent.new(artist_commentary: @post.artist_commentary) %>
 
   <% if CurrentUser.user.new_post_navigation_layout %>
     <%= render_post_navbar(@post, current_user: CurrentUser.user, search: params[:q]) %>

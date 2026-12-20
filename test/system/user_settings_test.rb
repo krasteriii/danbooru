@@ -1,7 +1,7 @@
 require "application_system_test_case"
 
 class UserSettingsSystemTest < ApplicationSystemTestCase
-  run_in :chromium, :firefox
+  run_in :chromium, :firefox, :webkit
 
   context "The settings page" do
     setup do
@@ -19,6 +19,43 @@ class UserSettingsSystemTest < ApplicationSystemTestCase
 
       find("label[for='user_theme_auto']").click
       assert_selector "body[data-current-user-theme='light']"
+    end
+
+    should "open the tab named in the URL" do
+      visit settings_path(tab: "advanced")
+
+      assert_selector "a.advanced-tab.active-tab"
+      assert_selector ".tab-panel.advanced-tab.active-tab"
+      assert_no_selector ".tab-panel.basic-tab.active-tab"
+    end
+
+    should "put the tab in the URL when a tab is clicked" do
+      find("a.security-tab").click
+
+      assert_selector ".tab-panel.security-tab.active-tab"
+      assert_current_path edit_user_path(@user, tab: "security")
+    end
+
+    should "stay on the same tab after saving the settings" do
+      find("a.advanced-tab").click
+      within(".tab-panel.advanced-tab") { click_button "Update" }
+
+      assert_selector "#notice", text: "Settings updated"
+      assert_selector ".tab-panel.advanced-tab.active-tab"
+    end
+
+    should "show the error on the same tab when the settings are invalid" do
+      find("a.advanced-tab").click
+      fill_in "Frequent tags", with: "tag " * 1001
+      within(".tab-panel.advanced-tab") { click_button "Update" }
+
+      assert_selector ".tab-panel.advanced-tab.active-tab .notice-error", text: "Favorite tags can't have more than 1000 favorite tags"
+
+      fill_in "Frequent tags", with: "tag"
+      within(".tab-panel.advanced-tab") { click_button "Update" }
+
+      assert_selector "#notice", text: "Settings updated"
+      assert_selector ".tab-panel.advanced-tab.active-tab"
     end
 
     should "enable and disable a beta feature in the Beta tab" do

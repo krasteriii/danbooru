@@ -1,27 +1,8 @@
-# Stand-ins for code the type-checked files use but that isn't type checked yet. Declaring a constant as `untyped`
-# makes Steep accept any method call on it, so these only stop "unknown constant" warnings.
-
-Artist: untyped
-ArtistFinder: untyped
-Cache: untyped
-DanbooruLogger: untyped
-DeviantArtApiClient: untyped
-DText: untyped
-MediaAsset: untyped
-MediaFile: untyped
-Routes: untyped
-SiteCredential: untyped
-Tag: untyped
-TagCategory: untyped
-TagNormalizer: untyped
-TwitterTransactionIdGenerator: untyped
+# Signatures that inline RBS can't provide: for code outside the checked files (like `Danbooru.config`), for
+# methods defined by metaprogramming, and for gems whose signatures are missing or incomplete. A constant declared as
+# `untyped` accepts any method call.
 
 module Danbooru
-  Domain: untyped
-  Http: untyped
-  IpAddress: untyped
-  JSON: untyped
-
   def self.config: () -> untyped
 
   module Helpers
@@ -49,4 +30,21 @@ end
 # Missing from the gem signature.
 class Addressable::URI
   def self.normalize_path: (String path) -> String
+end
+
+# Missing from the activemodel gem signature.
+module ActiveModel
+  module Serializers
+    module Xml
+    end
+  end
+end
+
+# minitest-reporters has no signatures.
+module Minitest
+  module Reporters
+    class BaseReporter
+      def initialize: (?Hash[Symbol, untyped] options) -> void
+    end
+  end
 end

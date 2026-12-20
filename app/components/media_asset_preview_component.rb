@@ -4,6 +4,7 @@
 # XXX This is mostly duplicated from PostPreviewComponent.
 class MediaAssetPreviewComponent < ApplicationComponent
   DEFAULT_SIZE = 180
+  SIZES = [150, 180, 225, 270, 360, 540, 720]
 
   attr_reader :media_asset, :size, :link_target, :classes, :inner_classes, :html, :save_data
 
@@ -13,15 +14,15 @@ class MediaAssetPreviewComponent < ApplicationComponent
   renders_one :missing_image
   renders_one :footer
 
-  # @param media_asset [MediaAsset] The media asset to show the thumbnail for.
-  # @param size [String] The size of the thumbnail. One of 150, 180, 225, 270, or 360.
-  # @param link_target [ApplicationRecord] What the thumbnail links to (default: the media asset).
-  # @param save_data [Boolean] If true, save data by not serving higher quality thumbnails
+  # @rbs media_asset: MediaAsset -- The media asset to show the thumbnail for.
+  # @rbs size: Integer | String -- The size of the thumbnail. One of `SIZES`.
+  # @rbs link_target: ApplicationRecord | Array[untyped] -- What the thumbnail links to (default: the media asset).
+  # @rbs save_data: bool -- If true, save data by not serving higher quality thumbnails
   #   on 2x pixel density displays. Default: false.
   def initialize(media_asset:, size: DEFAULT_SIZE, link_target: media_asset, classes: [], inner_classes: [], html: {}, save_data: CurrentUser.save_data)
     super
     @media_asset = media_asset
-    @size = size.presence&.to_i || DEFAULT_SIZE
+    @size = size.to_i.in?(SIZES) ? size.to_i : DEFAULT_SIZE
     @link_target = link_target
     @classes = classes
     @inner_classes = inner_classes

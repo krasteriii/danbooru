@@ -1,7 +1,7 @@
 require "application_system_test_case"
 
 class VideoComponentSystemTest < ApplicationSystemTestCase
-  run_in :chromium, :firefox
+  run_in :chromium, :firefox, :webkit
 
   def main_video
     find("#image")
@@ -21,9 +21,9 @@ class VideoComponentSystemTest < ApplicationSystemTestCase
   context "Video Player:" do
     setup do
       @user = create(:user, created_at: 1.month.ago)
-      @post = create(:post_with_file, filename: "mp4/test-audio-ac3.mp4", tag_string: "1girl solo")
-      @embed_post1 = create(:post_with_file, filename: "mp4/test-audio.mp4", tag_string: "1boy solo")
-      @embed_post2 = create(:post_with_file, filename: "webm/test-audio.webm", tag_string: "2girls")
+      @post = create(:post_with_file, filename: "webm/test-audio.webm", tag_string: "1girl solo")
+      @embed_post1 = create(:post_with_file, filename: "webm/test-silent-audio.webm", tag_string: "1boy solo")
+      @embed_post2 = create(:post_with_file, filename: "webm/test-512x512.webm", tag_string: "2girls")
 
       create(:comment, creator: @user, post: @post, body: "!post ##{@embed_post1.id}")
       create(:comment, creator: @user, post: @post, body: "!post ##{@embed_post2.id}")
@@ -145,9 +145,12 @@ class VideoComponentSystemTest < ApplicationSystemTestCase
       fast_signin @user
       visit post_path(@post)
       assert_selector "#image[data-state='ready']", wait: 10
-      send_global_key(" ") if main_video["data-paused"] == "false"
+      # Wait for autoplay to start, so it doesn't start playing again right after the video is paused.
+      assert_selector "#image[data-paused='false']"
+      send_global_key(" ")
       assert_selector "#image[data-paused='true']"
-      send_global_key("0")
+      # Don't seek to a known time first: WebKit can drop a seek made right after pausing.
+      paused_time = main_video.find(".video-slider", visible: :all).value.to_f
 
       click_link "Add to fav group"
       assert_link favgroup.pretty_name
@@ -155,7 +158,7 @@ class VideoComponentSystemTest < ApplicationSystemTestCase
 
       assert_selector "#notice", text: "Added post to favorite group #{favgroup.pretty_name}"
       assert_equal [@post.id], favgroup.reload.post_ids
-      assert_equal 0, main_video.find(".video-slider", visible: :all).value.to_f
+      assert_equal paused_time, main_video.find(".video-slider", visible: :all).value.to_f
     end
 
     should "show the keyboard shortcuts popup when hovering the help button" do

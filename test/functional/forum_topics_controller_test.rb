@@ -470,6 +470,22 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
         assert_response 422
       end
 
+      should "return an error for a missing original post" do
+        assert_no_difference(["ForumPost.count", "ForumTopic.count"]) do
+          post_auth forum_topics_path, @user, params: { forum_topic: { title: "bababa" }}, as: :json
+        end
+
+        assert_response 422
+      end
+
+      should "return an error for an empty original post" do
+        assert_no_difference(["ForumPost.count", "ForumTopic.count"]) do
+          post_auth forum_topics_path, @user, params: { forum_topic: { title: "bababa", original_post_attributes: {}}}, as: :json
+        end
+
+        assert_response 422
+      end
+
       should "create a new forum topic and post" do
         assert_difference(["ForumPost.count", "ForumTopic.count"], 1) do
           post_auth forum_topics_path, @user, params: { forum_topic: { title: "bababa", original_post_attributes: { body: "xaxaxa" }}}
@@ -546,6 +562,66 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "update action" do
+      should "return 422 for an invalid min_level" do
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { min_level: "foo" }}, as: :json
+
+        assert_response 422
+        assert_equal("None", @forum_topic.reload.min_level)
+      end
+
+      should "return 400 for an original post param that isn't a hash" do
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: ["x"] }}
+        assert_response 400
+
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: [{ body: "x" }] }}, as: :json
+        assert_response 400
+
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: { "0" => { body: "x" }}}}
+        assert_response 400
+
+        post_auth forum_topics_path, @mod, params: { forum_topic: { title: "x", original_post_attributes: { "0" => { body: "x" }}}}
+        assert_response 400
+      end
+
+      should "not log an edit of the original post for an empty original post" do
+        assert_no_difference("ModAction.count") do
+          put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: {}}}, as: :json
+        end
+
+        assert_response 204
+      end
+
+      should "not update the original post if the ID of another post is given" do
+        original_post = @forum_topic.original_post
+        reply = create(:forum_post, topic: @forum_topic)
+
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: { id: reply.id, body: "new body" }}}, as: :json
+
+        assert_response 404
+        assert_not_equal("new body", original_post.reload.body)
+        assert_not_equal("new body", reply.reload.body)
+      end
+
+      should "update the original post if its ID isn't given" do
+        original_post = @forum_topic.original_post
+
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: { body: "new body" }}}, as: :json
+
+        assert_response 204
+        assert_equal("new body", original_post.reload.body)
+        assert_equal(@mod, original_post.updater)
+        assert_equal(original_post, ForumTopic.find(@forum_topic.id).original_post)
+      end
+
+      should "credit edits of the original post to the user who made them" do
+        other_mod = create(:moderator_user)
+        put_auth forum_topic_path(@forum_topic), other_mod, params: { forum_topic: { original_post_attributes: { body: "first edit" }}}
+        put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { original_post_attributes: { body: "second edit" }}}
+
+        mod_actions = ModAction.where(category: "forum_post_update", subject: @forum_topic.original_post).order(:id)
+        assert_equal([other_mod.id, @mod.id], mod_actions.pluck(:creator_id))
+      end
+
       should "allow mods to lock forum topics" do
         put_auth forum_topic_path(@forum_topic), @mod, params: { forum_topic: { is_locked: true }}
 

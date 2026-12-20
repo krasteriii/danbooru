@@ -235,6 +235,16 @@ div#note-preview {
   box-sizing: content-box;
 }
 
-div.note-edit-dialog {
-  font-size: 0.8em;
+@media (width > 660px) {
+  dialog.note-edit-dialog:not(.dialog-moved) {
+    margin-right: 1.25rem;
+  }
+}
+
+svg.note-position-preview rect {
+  fill: var(--note-body-background);
+  fill-opacity: 0.5;
+  stroke: var(--note-box-border-color);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
 }

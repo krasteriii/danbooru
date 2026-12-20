@@ -17,6 +17,14 @@ class RelatedTagsControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
       end
 
+      should "ignore array and hash sample size params" do
+        get related_tag_path(format: :json), params: { query: "touhou", search_sample_size: ["10"], tag_sample_size: { a: "10" }}
+        assert_response :success
+
+        get related_tag_path(format: :json), params: { search: { query: "touhou", search_sample_size: { a: "10" }, tag_sample_size: ["10"] }}
+        assert_response :success
+      end
+
       should "work for .js responses for copyright tags without a wiki" do
         get related_tag_path(format: :js), params: { query: "touhou" }, xhr: true
         assert_response :success
@@ -115,6 +123,14 @@ class RelatedTagsControllerTest < ActionDispatch::IntegrationTest
         get_auth related_tag_path(format: :json), user, params: { query: "touhou" }
 
         assert_response 429
+      end
+
+      should "return 400 for a media_asset_id param that is an array or hash" do
+        get related_tag_path(format: :json), params: { media_asset_id: [create(:media_asset).id] }
+        assert_response 400
+
+        get related_tag_path(format: :json), params: { media_asset_id: { a: create(:media_asset).id }}
+        assert_response 400
       end
     end
   end

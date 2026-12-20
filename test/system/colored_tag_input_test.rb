@@ -1,7 +1,7 @@
 require "application_system_test_case"
 
 class ColoredTagInputSystemTest < ApplicationSystemTestCase
-  run_in :chromium, :firefox
+  run_in :chromium, :firefox, :webkit
 
   def overlay
     ".colored-tag-input-overlay"
@@ -27,8 +27,8 @@ class ColoredTagInputSystemTest < ApplicationSystemTestCase
   end
 
   # Replace the tag box's text at once, like pasting it. Faster than `fill_in`, which types each character.
-  # @return [Integer] The number of tag lookups started by pasting. Lookups start as soon as the text changes, so this is
-  #   0 if pasting didn't start one.
+  # @rbs return: Integer -- The number of tag lookups started by pasting. Lookups start as soon as the text changes, so
+  #   this is 0 if pasting didn't start one.
   def paste_tags(text)
     page.evaluate_script(<<~JS, text)
       (text => {
@@ -46,8 +46,8 @@ class ColoredTagInputSystemTest < ApplicationSystemTestCase
     JS
   end
 
-  # @return [Array<String>] The decoded URLs of the /tags.json requests made after this is called.
-  def record_tag_lookups
+  # The decoded URLs of the /tags.json requests made after this is called.
+  def record_tag_lookups #: Array[String]
     urls = []
     page.driver.with_playwright_page do |playwright_page|
       playwright_page.on("request", ->(request) { urls << CGI.unescape(request.url) if request.url.include?("/tags.json") })
@@ -267,6 +267,23 @@ class ColoredTagInputSystemTest < ApplicationSystemTestCase
       JS
 
       assert_operator page.evaluate_script("document.querySelector('#post_tag_string').scrollTop"), :>, 0
+      assert_overlay_matches_textarea
+    end
+
+    should "wrap the text at the same place as the tag box after deleting part of a wrapped word" do
+      paste_tags("aaaa bbbb cccc ")
+      page.execute_script(<<~JS)
+        let textarea = document.querySelector("#post_tag_string");
+        textarea.style.width = "300px";
+        textarea.style.height = "20px";
+        textarea.style.minHeight = "0";
+      JS
+
+      field = find_field("post_tag_string")
+      field.send_keys("x" * 40)
+      field.send_keys(*([:backspace] * 35))
+
+      assert_field "post_tag_string", with: "aaaa bbbb cccc xxxxx"
       assert_overlay_matches_textarea
     end
 

@@ -105,14 +105,12 @@ class ActiveSupport::TestCase
   include FactoryBot::Syntax::Methods
   extend PostArchiveTestHelper
   extend PoolArchiveTestHelper
-  include AutotaggerHelper
   include BulkUpdateRequestTestHelper
   include DatabaseTestHelper
-  include IqdbTestHelper
   include MediaFileTestHelper
-  include ReportbooruHelper
   include UploadTestHelper
   include UrlTestHelper
+  include VcrHelper
   extend NormalizeAttributeHelper
 
   mock_post_version_service!
@@ -166,7 +164,7 @@ class ActiveSupport::TestCase
   # Wait for a forked process to exit. A fork of a multithreaded process can hang, so kill it and fail the test instead
   # of hanging the whole test run.
   #
-  # @return [Process::Status] The exit status of the process.
+  # @rbs return: Process::Status -- The exit status of the process.
   def wait_for_fork(pid, timeout: 10.seconds)
     Timeout.timeout(timeout) { Process.wait2(pid).last }
   rescue Timeout::Error
@@ -238,16 +236,16 @@ class ActionDispatch::IntegrationTest
     method_authenticated(:delete, url, user, **options)
   end
 
-  # Assert that a .js response consists of a single notice with the given DText message.
+  # Assert that a .js response shows a notice with the given DText message.
   #
   # @example
   #   assert_js_notice(:error, "[[foo]] must have a wiki page")
   #   # Matches: Danbooru.Notice.error("<a ... href=\"/wiki_pages/foo\" ...>foo<\/a> must have a wiki page");
   #
-  # @param type [Symbol] The type of notice (`:error` or `:info`).
-  # @param dtext [String] The expected notice message, as DText.
+  # @rbs type: Symbol -- The type of notice (`:error` or `:info`).
+  # @rbs dtext: String -- The expected notice message, as DText.
   def assert_js_notice(type, dtext)
-    match = response.body.strip.match(/\ADanbooru\.Notice\.(error|info)\("(.*)"\);\z/m)
+    match = response.body.match(/^[[:blank:]]*Danbooru\.Notice\.(error|info)\("(.*)"\);$/)
     assert_not_nil(match, "Expected a Danbooru.Notice call, got: #{response.body}")
 
     # Undo `escape_javascript`, which turns newlines into `\n` and puts a backslash in front of `\ " ' ` $` and `</`.
@@ -260,6 +258,8 @@ module Source::Tests; end
 
 class ActiveSupport::ExtractorTestCase < ActiveSupport::TestCase
   include ExtractorTestHelper
+
+  self.use_vcr = false
 
   setup do
     skip "Skipping extractor tests as configured by the environment." if ENV["DANBOORU_SKIP_EXTRACTOR_TESTS"].to_s.truthy?

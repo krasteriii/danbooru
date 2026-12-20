@@ -157,7 +157,7 @@ Rails.application.routes.draw do
   resources :moderation_reports, only: [:new, :create, :index, :show, :update]
   resources :modqueue, only: [:index]
   resources :news_updates
-  resources :notes, except: [:new, :edit] do
+  resources :notes do
     put :revert, on: :member
     get :preview, on: :collection
     post :preview, on: :collection
@@ -313,7 +313,9 @@ Rails.application.routes.draw do
   get "dmca/template", to: "dmca_requests#template", as: :template_dmca, format: false
   # Under /admin so the admin pages can be restricted by path in Cloudflare.
   scope path: "admin" do
-    resources :dmca_requests, only: [:index, :show, :update]
+    resources :dmca_requests, only: [:index, :show, :update] do
+      post :ban, on: :member
+    end
   end
 
   # Legacy Danbooru 1 redirects.
@@ -343,6 +345,7 @@ Rails.application.routes.draw do
   get "/logout", to: "sessions#logout", as: :logout
   get "/profile", to: "users#profile", as: :profile
   get "/settings", to: "users#settings", as: :settings
+  match "/settings", to: "users#update", via: %i[put patch]
 
   get "/up" => "health#show", as: :rails_health_check
   get "/up/postgres" => "health#postgres"
