@@ -35,14 +35,14 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           assert_equal("text/javascript", response.media_type)
         end
 
-        should "cut off old comments that are over the line limit" do
+        should "show old comments that are over the line limit in full" do
           comment = create(:comment, post: @post)
           comment.update_columns(body: "[expand]#{"a\n\n" * 1000}[/expand]\n\n" * 2)
           get comments_path(group_by: "post")
 
           assert_response :success
-          assert_select "#comment_#{comment.id} .body details", count: 1
-          assert_select "#comment_#{comment.id} .body p.dtext-truncated", count: 1
+          assert_select "#comment_#{comment.id} .body details", count: 2
+          assert_select "#comment_#{comment.id} .body details p", count: 2000
         end
 
         should "show posts with visible comments" do
@@ -515,6 +515,15 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           post_auth comments_path, @user, params: { comment: { post_id: -1, body: "blah" }}
         end
         assert_response :success
+      end
+
+      should "return an error for a nonexistent post when the comment embeds an image" do
+        assert_no_difference("Comment.count") do
+          post_auth comments_path, @user, params: { comment: { post_id: -1, body: "!post ##{@post.id}" }}, as: :json
+        end
+
+        assert_response 422
+        assert_equal(["must exist"], response.parsed_body.dig("errors", "post"))
       end
 
       should "not allow commenting on banned posts" do

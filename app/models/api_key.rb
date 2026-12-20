@@ -24,7 +24,7 @@ class ApiKey < ApplicationRecord
 
   normalizes :permissions, with: ->(permissions) { permissions.compact_blank.uniq }
   normalizes :permitted_ip_addresses, with: ->(ips) { ips.compact_blank.sort.uniq }
-  normalizes :name, with: ->(name) { name.unicode_normalize(:nfc).normalize_whitespace.strip }
+  normalizes :name, with: ->(name) { name.to_s.unicode_normalize(:nfc).normalize_whitespace.strip }, apply_to_nil: true
 
   belongs_to :user
 
@@ -106,7 +106,7 @@ class ApiKey < ApplicationRecord
 
       If this was you, you can safely ignore this message.
 
-      If this wasn't you, someone else may have access to your account. Delete the key from "your API keys":#{Routes.user_api_keys_path(user)}, "change your password":#{Routes.edit_user_password_path(user_id: user.id)}, and check "your account history":#{Routes.user_user_events_path(user)} for other activity.
+      If this wasn't you, someone else may have access to your account. Delete the key from "your API keys":#{Routes.api_keys_path}, "change your password":#{Routes.edit_user_password_path(user_id: user.id)}, and check "your account history":#{Routes.user_user_events_path(user)} for other activity.
     EOS
   end
 
