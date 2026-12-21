@@ -39,7 +39,6 @@ class Post < ApplicationRecord
     sfw: ["g", "s"],
   }.with_indifferent_access
 
-  deletable
   has_bit_flags %w[has_embedded_notes _unused_has_cropped _unused_is_taken_down]
 
   normalizes :source, with: ->(source) { Post.normalize_source(source) }, apply_to_nil: true
@@ -70,7 +69,6 @@ class Post < ApplicationRecord
   before_save :has_enough_tags
   before_save :update_tag_post_counts
   before_save :update_tag_category_counts
-  before_save :update_status
   before_create :remove_blank_artist_commentary
   before_create :autoban
   after_save :create_version
@@ -116,7 +114,8 @@ class Post < ApplicationRecord
   scope :pending, -> { where(is_pending: true) }
   scope :flagged, -> { where(is_flagged: true) }
   scope :banned, -> { where(is_banned: true) }
-  # XXX conflict with deletable
+  scope :deleted, -> { where(is_deleted: true) }
+  scope :undeleted, -> { where(is_deleted: false) }
   scope :active, -> { where(is_pending: false, is_deleted: false, is_flagged: false) }
   scope :appealed, -> { where(id: PostAppeal.pending.select(:post_id)) }
   scope :in_modqueue, -> { where_union_all(pending, flagged, appealed) }
@@ -141,6 +140,8 @@ class Post < ApplicationRecord
       tag_string += " " if tag_string.present?
     end
 
+    pending = !upload.uploader.is_contributor? || is_pending.to_s.truthy?
+
     Post.new(
       uploader: upload.uploader,
       md5: media_asset&.md5,
@@ -152,7 +153,8 @@ class Post < ApplicationRecord
       tag_string: tag_string,
       rating: rating,
       parent_id: parent_id,
-      is_pending: !upload.uploader.is_contributor? || is_pending.to_s.truthy?,
+      is_pending: pending,
+      status: pending ? :pending : :active,
       artist_commentary: commentary,
     )
   end
@@ -296,21 +298,6 @@ class Post < ApplicationRecord
 
     def is_appealable?
       is_deleted? && !is_appealed?
-    end
-
-    # Keep the status column in sync with the is_pending, is_flagged, and is_deleted flags.
-    def update_status
-      if is_pending?
-        self.status = :pending
-      elsif is_deleted? && appeals.pending.exists?
-        self.status = :appealed
-      elsif is_deleted?
-        self.status = :deleted
-      elsif is_flagged?
-        self.status = :flagged
-      else
-        self.status = :active
-      end
     end
 
     def is_approvable?(user = CurrentUser.user)
@@ -668,7 +655,10 @@ class Post < ApplicationRecord
           self.source = value
 
         in "status", "pending"
-          self.is_pending = true if new_record?
+          if new_record?
+            self.is_pending = true
+            self.status = :pending
+          end
 
         in category, name if category.in?(PostEdit::CATEGORIZATION_METATAGS)
           Tag.find_or_create_by_name(name, category: category, current_user: CurrentUser.user)
@@ -938,7 +928,7 @@ class Post < ApplicationRecord
         end
 
         was_pending = is_pending?
-        update!(is_deleted: true, is_pending: false, is_flagged: false)
+        update!(is_deleted: true, is_pending: false, is_flagged: false, status: :deleted)
 
         # XXX This must happen *after* the `is_deleted` flag is set to true (issue #3419).
         give_favorites_to_parent if move_favorites
