@@ -7,7 +7,7 @@ class AITagsController < ApplicationController
     @mode = params.fetch(:mode, "gallery")
     params[:search][:is_posted] ||= "true" if request.format.html?
 
-    @ai_tags = authorize AITag.visible(CurrentUser.user).paginated_search(params, limit: per_page, count_pages: false)
+    @ai_tags = authorize AITag.visible(current_user).paginated_search(params, limit: per_page, count_pages: false)
     @ai_tags = @ai_tags.where.not(tag: Tag.deprecated).includes(:tag, media_asset: [:post, :replaced_posts]) if request.format.html?
 
     respond_with(@ai_tags)
@@ -23,20 +23,18 @@ class AITagsController < ApplicationController
       authorize @ai_tag
 
       if params[:tag].present?
-        @post.add_tag(params[:tag])
+        @ai_tag.update_post(add: params[:tag])
         notice = "Post ##{@post.id}: Reverted to [[#{params[:tag]}]]."
       elsif params[:mode] == "remove"
-        @post.remove_tag(@ai_tag.tag.name)
+        @ai_tag.update_post(remove: @ai_tag.name)
         notice = "Post ##{@post.id}: Removed [[#{@ai_tag.tag.pretty_name}]]."
       else
-        @post.add_tag(@ai_tag.tag.name)
+        @ai_tag.update_post(add: @ai_tag.name)
         notice = "Post ##{@post.id}: Added [[#{@ai_tag.tag.pretty_name}]]."
       end
 
-      @post.save || raise(ActiveRecord::Rollback)
+      raise ActiveRecord::Rollback if @post.errors.any?
     end
-
-    @ai_tag.errors.add(:base, "Couldn't update post ##{@post.id}: #{@post.errors.full_messages.join("; ")}") if @post.errors.any?
 
     respond_with(@ai_tag, notice: notice)
   end
