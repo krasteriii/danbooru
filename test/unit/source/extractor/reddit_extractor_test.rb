@@ -24,7 +24,7 @@ module Source::Tests::Extractor
         tag_name: "darksin31",
         other_names: ["Darksin31"],
         tags: [
-          ["OC Fanart", "https://www.reddit.com/r/arknights/?f=flair_name:\"OC Fanart\""],
+          ["OC Fanart", "https://www.reddit.com/r/arknights/?f=flair_name:\"OC%20Fanart\""],
         ],
         dtext_artist_commentary_title: "Maria Nearl Versus the Left-Armed Knight (@dankestsin)",
         dtext_artist_commentary_desc: "",
@@ -34,7 +34,7 @@ module Source::Tests::Extractor
     context "A reddit post with an embedded video that hasn't finished processing" do
       strategy_should_work(
         "https://www.reddit.com/r/LoveNikki/comments/1y6jsdd/cn_nikkis_birthday_2026_suit/",
-        image_urls: %w[https://i.redd.it/3nkpcafygg4i1.jpeg],
+        image_urls: %w[https://i.redd.it/2r9k337pg85i1.jpeg],
         media_files: [{ file_size: 578_305 }],
         page_url: "https://www.reddit.com/r/LoveNikki/comments/1y6jsdd/cn_nikkis_birthday_2026_suit/",
         profile_url: "https://www.reddit.com/user/DarkLadyRebel",
@@ -54,9 +54,9 @@ module Source::Tests::Extractor
 
           This Festival suit comes with a makeup, posed dress, and 4 moveable accessories.
 
-          "[image]":[https://i.redd.it/3nkpcafygg4i1.jpeg]
+          "[image]":[https://i.redd.it/2r9k337pg85i1.jpeg]
 
-          "Promo Video":[https://reddit.com/link/1y6jsdd/video/cwlqsugzgg4i1/player]
+          "Promo Video":[https://reddit.com/link/1y6jsdd/video/q8yib9bqg85i1/player]
         EOS
       )
     end
@@ -389,7 +389,7 @@ module Source::Tests::Extractor
         tag_name: "aelgis",
         other_names: ["aelgis"],
         tags: [
-          ["Fan Art", "https://www.reddit.com/r/tales/?f=flair_name:\"Fan Art\""],
+          ["Fan Art", "https://www.reddit.com/r/tales/?f=flair_name:\"Fan%20Art\""],
         ],
         dtext_artist_commentary_title: "Drew Sheena for someone after a long art block :')",
         dtext_artist_commentary_desc: "",
@@ -483,7 +483,7 @@ module Source::Tests::Extractor
         tag_name: "solariahues",
         other_names: ["SolariaHues"],
         tags: [
-          ["LTR Guide", "https://www.reddit.com/r/LearnToReddit/?f=flair_name:\"LTR Guide\""],
+          ["LTR Guide", "https://www.reddit.com/r/LearnToReddit/?f=flair_name:\"LTR%20Guide\""],
         ],
         dtext_artist_commentary_title: "How to format posts and comments",
         dtext_artist_commentary_desc: <<~EOS.chomp,
