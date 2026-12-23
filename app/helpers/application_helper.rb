@@ -102,7 +102,13 @@ module ApplicationHelper
     tag.span("|", class: "text-muted select-none")
   end
 
-  def format_text(text, references: DText.preprocess([text]), **options)
+  # @rbs strip_trailing_period: bool -- If true, remove the period at the end of the text, for showing it inside another
+  #   sentence. Text like "." or "..." is left alone.
+  def format_text(text, references: DText.preprocess([text]), strip_trailing_period: false, **options)
+    if strip_trailing_period
+      text = text.strip.sub(/(?<=[^.])\.\z/, "").strip
+    end
+
     DText.new(text, **options).format_text(references:)
   end
 
@@ -350,6 +356,11 @@ module ApplicationHelper
   def halloween?
     date = Time.zone.today
     Danbooru.config.enable_easter_eggs?.to_s.truthy? && date.month == 10 && date.day == 31
+  end
+
+  def christmas?
+    date = Time.zone.today
+    Danbooru.config.enable_easter_eggs?.to_s.truthy? && date.month == 12 && date.day.in?(24..25)
   end
 
   def body_attributes(current_user, params, current_item, exception)

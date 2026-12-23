@@ -1,7 +1,8 @@
 <div class="flex flex-col items-center mt-2 gap-2">
   <div class="flex flex-wrap gap-2 justify-center w-full text-xs">
     <div>
-      <%= render "posts/partials/show/preview_source_footer", post: post %>
+      <%= render PostSourceLinkComponent.new(post: post, classes: "inline-block align-top") %>
+      <%= link_to_media_asset post.media_asset %>
     </div>
 
     <% if preview_size.to_i > 180 %>
@@ -9,7 +10,7 @@
     <% end %>
   </div>
 
-  <%= render "modqueue/approval_buttons", post: post %>
+  <%= render PostApprovalButtonsComponent.new(post: post, current_user: CurrentUser.user) %>
 
   <div class="text-center text-xs">
     <% %w[poor_quality breaks_rules].each do |reason| %>

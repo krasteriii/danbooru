@@ -8,6 +8,12 @@ class PostSystemTest < ApplicationSystemTestCase
     @post = create(:post, tag_string: "1girl solo", source: "https://example.com/image.jpg")
   end
 
+  def assert_current_post_scrolled_into_view
+    page.document.synchronize do
+      page.evaluate_script("document.querySelector('.post-relationship-previews .posts-container').scrollLeft > 0") or raise Capybara::ExpectationNotMet, "The current post wasn't scrolled into view"
+    end
+  end
+
   context "Post:" do
     should "change the thumbnail size from the Size menu on the post index" do
       visit posts_path
@@ -79,6 +85,34 @@ class PostSystemTest < ApplicationSystemTestCase
       assert_hidden "#excerpt"
     end
 
+    should "switch between the posts and the excerpt" do
+      create(:wiki_page, title: "solo", body: "One character.")
+      visit posts_path(tags: "solo")
+      assert_visible "#posts"
+      assert_hidden "#excerpt"
+
+      assert_no_navigation { find("#show-excerpt-link").click }
+      assert_visible "#excerpt", text: "One character."
+      assert_hidden "#posts"
+
+      assert_no_navigation { find("#show-posts-link").click }
+      assert_visible "#posts"
+      assert_hidden "#excerpt"
+    end
+
+    should "only edit the wiki page with e while the excerpt is open" do
+      wiki_page = create(:wiki_page, title: "solo")
+      fast_signin @user
+      visit posts_path(tags: "solo")
+
+      assert_no_navigation { send_global_key("e") }
+
+      find("#show-excerpt-link").click
+      assert_visible "#excerpt"
+      send_global_key("e")
+      assert_current_path edit_wiki_page_path(wiki_page.id)
+    end
+
     should "stop loading and show an error when fetching the source data fails" do
       Source::Extractor::Null.any_instance.stubs(:to_h).raises(TypeError, "no implicit conversion of nil into String")
 
@@ -97,6 +131,54 @@ class PostSystemTest < ApplicationSystemTestCase
 
       assert_visible "#edit"
       assert_field "post_source", with: "https://example.com/image.jpg"
+    end
+
+    should "hide and show the parent and child post previews, and remember the setting" do
+      create(:post, parent: @post)
+      visit post_path(@post)
+      assert_visible ".post-relationship-previews"
+
+      assert_no_navigation { click_link "« hide" }
+      assert_hidden ".post-relationship-previews"
+
+      visit post_path(@post)
+      assert_hidden ".post-relationship-previews"
+
+      click_link "show »"
+      assert_visible ".post-relationship-previews"
+
+      visit post_path(@post)
+      assert_visible ".post-relationship-previews"
+    end
+
+    should "keep the parent and child post previews hidden after pressing the back button" do
+      child = create(:post, parent: @post)
+      visit post_path(@post)
+      assert_visible ".post-relationship-previews"
+
+      visit post_path(child)
+      click_link "« hide"
+      assert_hidden ".post-relationship-previews"
+
+      page.go_back
+      assert_current_path post_path(@post)
+      assert_hidden ".post-relationship-previews"
+    end
+
+    should "scroll the parent and child post previews to the current post" do
+      parent = create(:post_with_file, filename: "jpg/test.jpg")
+      create(:post_with_file, filename: "png/test.png", parent: parent)
+      create(:post_with_file, filename: "gif/test.gif", parent: parent)
+      post = create(:post_with_file, filename: "webp/test.webp", parent: parent)
+
+      page.current_window.resize_to(390, 700)
+      visit post_path(post)
+      assert_current_post_scrolled_into_view
+
+      click_link "« hide"
+      click_link "show »"
+      assert_visible ".post-relationship-previews"
+      assert_current_post_scrolled_into_view
     end
 
     should "toggle the image size with v" do
