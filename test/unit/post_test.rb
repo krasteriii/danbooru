@@ -141,9 +141,6 @@ class PostTest < ActiveSupport::TestCase
 
       context "that belongs to a pool" do
         setup do
-          # must be a builder to update deleted pools. must be >1 week old to remove posts from pools.
-          CurrentUser.user = create(:builder_user, created_at: 1.month.ago)
-
           SqsService.any_instance.stubs(:send_message)
           @pool = create(:pool)
           @pool.add!(@post)
@@ -414,12 +411,13 @@ class PostTest < ActiveSupport::TestCase
           assert_equal(false, p1.has_children?)
         end
 
-        should "update the parent's has_children flag" do
+        should "keep the has_children flag of the parent if it has other children" do
           p1 = create(:post)
           c1 = create(:post_with_file, parent_id: p1.id)
+          create(:post, parent_id: p1.id)
           c1.expunge!
           p1.reload
-          assert_equal(false, p1.has_children?)
+          assert_equal(true, p1.has_children?)
         end
       end
 
@@ -1143,6 +1141,37 @@ class PostTest < ActiveSupport::TestCase
             assert_equal(true, @favgroup.contains?(@post.id))
           end
 
+          should "show a warning when the favgroup already contains the post" do
+            @post.update(tag_string: "aaa favgroup:#{@favgroup.id}")
+
+            assert_equal([@post.id], @favgroup.reload.post_ids)
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to favgroup ##{@favgroup.id}: Favgroup already contains post #{@post.id}")
+          end
+
+          should "not show a warning when the metatag is repeated" do
+            favgroup = create(:favorite_group, creator: @user)
+            @post.update(tag_string: "aaa favgroup:#{favgroup.id} favgroup:#{favgroup.name} newfavgroup:#{favgroup.name}")
+
+            assert_equal([@post.id], favgroup.reload.post_ids)
+            assert_no_match(/Couldn't add post/, @post.warnings.full_messages.join)
+          end
+
+          should "show the same warning when the favgroup doesn't exist or belongs to someone else" do
+            favgroup = create(:favorite_group, creator: create(:gold_user), is_public: false)
+            pool = create(:pool)
+
+            @post.update(tag_string: "aaa favgroup:does_not_exist -favgroup:does_not_exist pool:#{pool.id}")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to favgroup: Favgroup not found")
+            assert_includes(@post.warnings.full_messages, "Couldn't remove post from favgroup: Favgroup not found")
+            assert_equal([@post.id], pool.reload.post_ids)
+
+            @post.warnings.clear
+            @post.update(tag_string: "aaa favgroup:#{favgroup.id} -favgroup:#{favgroup.id}")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to favgroup: Favgroup not found")
+            assert_includes(@post.warnings.full_messages, "Couldn't remove post from favgroup: Favgroup not found")
+            assert_equal([], favgroup.reload.post_ids)
+          end
+
           should "remove the post from the favgroup" do
             @post.update(tag_string: "-favgroup:#{@favgroup.id}")
 
@@ -1167,6 +1196,51 @@ class PostTest < ActiveSupport::TestCase
 
             assert_equal(Pool::MAX_POST_COUNT, @pool.reload.post_count)
             assert_not_includes(@pool.reload.post_ids, @post.id)
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool ##{@pool.id}: Post ids can't have more than #{Pool::MAX_POST_COUNT} posts")
+          end
+
+          should "show a warning when the pool is deleted" do
+            pool = create(:pool, name: "abc", is_deleted: true)
+
+            @post.update(tag_string: "aaa pool:#{pool.id}")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool ##{pool.id}: You can't add posts to a deleted pool")
+
+            @post.warnings.clear
+            @post.update(tag_string: "aaa pool:abc")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool ##{pool.id}: You can't add posts to a deleted pool")
+
+            assert_equal([], pool.reload.post_ids)
+          end
+
+          should "show a warning when the pool doesn't exist" do
+            @post.update(tag_string: "aaa pool:does_not_exist")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool: Pool not found")
+
+            @post.warnings.clear
+            @post.update(tag_string: "aaa pool:0")
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool: Pool not found")
+
+            @post.warnings.clear
+            @post.update(tag_string: "aaa -pool:does_not_exist")
+            assert_includes(@post.warnings.full_messages, "Couldn't remove post from pool: Pool not found")
+          end
+
+          should "not save the edit if it has too many metatags" do
+            pool = create(:pool)
+
+            stub_const(Post, :MAX_METATAGS, 2) do
+              @post.update(tag_string: "aaa pool:#{pool.id} pool:does_not_exist_1 pool:does_not_exist_2")
+            end
+
+            assert_equal(["You can't use more than 2 metatags like pool: or favgroup: in one edit"], @post.errors.full_messages)
+            assert_equal([], pool.reload.post_ids)
+          end
+
+          should "apply repeated metatags in order" do
+            pool = create(:pool)
+            @post.update(tag_string: "aaa pool:#{pool.id} -pool:#{pool.id} pool:#{pool.id}")
+
+            assert_equal([@post.id], pool.reload.post_ids)
           end
 
           should "remove the post from the pool by id" do
@@ -1197,6 +1271,16 @@ class PostTest < ActiveSupport::TestCase
             assert_equal([], @pool.reload.post_ids)
           end
 
+          should "remove the post from a deleted pool, but not add it back" do
+            @pool = create(:pool, post_ids: [@post.id], is_deleted: true)
+
+            @post.update(tag_string: "aaa -pool:#{@pool.id}")
+            assert_equal([], @pool.reload.post_ids)
+
+            @post.update(tag_string: "aaa pool:#{@pool.id}")
+            assert_equal([], @pool.reload.post_ids)
+          end
+
           should "remove the post from all pools with pool:none" do
             @pool1 = create(:pool, post_ids: [@post.id])
             @pool2 = create(:pool, post_ids: [@post.id])
@@ -1215,6 +1299,21 @@ class PostTest < ActiveSupport::TestCase
 
             assert_not_nil(@pool)
             assert_equal([@post.id], @pool.post_ids)
+          end
+
+          should "show a warning when the pool can't be created" do
+            @post.update(tag_string: "aaa newpool:foo,bar newpool:foo_bar")
+
+            assert_includes(@post.warnings.full_messages, "Couldn't create pool: Name cannot contain commas")
+            assert_equal([@post.id], Pool.find_by_name("foo_bar").post_ids)
+          end
+
+          should "show a warning when an existing pool with the same name is deleted" do
+            pool = create(:pool, name: "abc", is_deleted: true)
+            @post.update(tag_string: "aaa newpool:abc")
+
+            assert_equal([], pool.reload.post_ids)
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to pool ##{pool.id}: You can't add posts to a deleted pool")
           end
 
           should "not strip special characters from the name" do
@@ -1283,6 +1382,32 @@ class PostTest < ActiveSupport::TestCase
 
             assert_not_nil(@favgroup)
             assert_equal([@post.id], @favgroup.post_ids)
+          end
+
+          should "show a warning when the favgroup can't be created" do
+            @post.update(tag_string: "aaa newfavgroup:foo,bar")
+
+            assert_includes(@post.warnings.full_messages, "Couldn't create favgroup: Name cannot contain commas")
+          end
+
+          should "show a warning when an existing favgroup with the same name already contains the post" do
+            favgroup = create(:favorite_group, creator: @user, name: "abc", post_ids: [@post.id])
+            @post.update(tag_string: "aaa newfavgroup:abc")
+
+            assert_equal([@post.id], favgroup.reload.post_ids)
+            assert_includes(@post.warnings.full_messages, "Couldn't add post to favgroup ##{favgroup.id}: Favgroup already contains post #{@post.id}")
+          end
+
+          should "show the same warning for an unused ID and the ID of someone else's favgroup" do
+            favgroup = create(:favorite_group, creator: create(:gold_user), is_public: false)
+
+            @post.update(tag_string: "aaa newfavgroup:#{favgroup.id}")
+            assert_includes(@post.warnings.full_messages, "Couldn't create favgroup: Name cannot contain only digits")
+            assert_equal([], favgroup.reload.post_ids)
+
+            @post.warnings.clear
+            @post.update(tag_string: "aaa newfavgroup:0")
+            assert_includes(@post.warnings.full_messages, "Couldn't create favgroup: Name cannot contain only digits")
           end
 
           should "add the post to an existing favgroup with the same name" do
@@ -1563,6 +1688,40 @@ class PostTest < ActiveSupport::TestCase
             end
 
             assert_equal(true, @post.reload.is_pending?)
+          end
+        end
+
+        context "for a metatag that fails" do
+          should "show a warning and apply the rest of the metatags if the user doesn't have permission" do
+            pool = create(:pool)
+            @post.update(tag_string: "aaa status:banned pool:#{pool.id}")
+
+            assert_includes(@post.warnings.full_messages, "Couldn't apply status: metatag: You don't have permission")
+            assert_equal(false, @post.reload.is_banned?)
+            assert_equal([@post.id], pool.reload.post_ids)
+          end
+
+          should "apply the rest of the metatags after a status that can't be set on existing posts" do
+            pool = create(:pool)
+            @post.update(tag_string: "aaa status:pending pool:#{pool.id}")
+
+            assert_equal(false, @post.reload.is_pending?)
+            assert_equal([@post.id], pool.reload.post_ids)
+          end
+
+          should "show a warning and apply the rest of the metatags if the change isn't valid" do
+            pool = create(:pool)
+
+            as(create(:approver)) do
+              @post.update!(is_pending: true)
+              @post.update(tag_string: "aaa disapproved:bad_reason status:active status:active pool:#{pool.id}")
+            end
+
+            assert_includes(@post.warnings.full_messages, "Couldn't apply disapproved: metatag: Reason is not included in the list")
+            assert_includes(@post.warnings.full_messages.join, "Couldn't apply status: metatag: Post is already active and cannot be approved")
+            assert_equal(0, @post.disapprovals.count)
+            assert_equal(true, @post.reload.is_active?)
+            assert_equal([@post.id], pool.reload.post_ids)
           end
         end
 

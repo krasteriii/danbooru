@@ -15,7 +15,9 @@ class Source::Extractor::Vk < Source::Extractor
         case attachment["type"]
         in "photo"
           # Not `orig_photo`, because it's blurred in posts that aren't public. Ex: https://vk.com/wall194141788_4201
-          url = attachment.dig("photo", "sizes").to_a.max_by { it["width"].to_i }&.dig("url")
+          # Photos from before 2012 have a width of 0 for every size, so rank those by type. Ex: https://vk.com/wall-1_3656
+          sizes = attachment.dig("photo", "sizes").to_a
+          url = sizes.max_by { [it["width"].to_i, %w[s m o p q r x y z w].index(it["type"]).to_i] }&.dig("url")
           [Source::URL.parse(url).try(:full_image_url) || url].compact
         in "doc"
           # https://vk.com/doc421323995_596615352?hash=ZIeBbjgzqfpjhfgsezblBJ6YfNZnz48nrEeJOyHuGI8&api=1&no_preview=1
@@ -210,7 +212,13 @@ class Source::Extractor::Vk < Source::Extractor
   end
 
   memoize def page
-    http.cache(1.minute).parsed_get(mobile_url) if page_type == "wall"
+    return nil unless page_type == "wall"
+
+    # VK leaves the post data out of the page for some visitors, based on their `remixstlid` cookie. Retry as a new visitor,
+    # with a new session, until it's there. Deleted and nonexistent posts have it too.
+    client = http.cache(1.minute, if: ->(response) { response.status.success? && response.to_s.include?('{"apiPrefetchCache":') })
+    deadline = 20.seconds.from_now
+    5.times.lazy.take_while { deadline.future? }.map { client.use(:session).parsed_get(mobile_url) }.find { it.nil? || it.text.include?('{"apiPrefetchCache":') }
   end
 
   # { "id": "-111670353_456283040", "author": "<a href=\"/sgips\" class=\"group_link\">Секретный гараж</a>", "author_href": "/sgips", "desc": "", "base_src": "https://sun9-50.userapi.com/s/v1/ig1/...", ... }

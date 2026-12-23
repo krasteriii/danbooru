@@ -446,16 +446,25 @@ class DText
     end.uniq
   end
 
-  # Return whether the two pieces of DText have the same set of links and media embeds.
+  # Return the type and target of each link and media embed in this DText. The types are the same as in DtextLink.
+  #
+  # @rbs return: Array[[Symbol, String]] -- e.g. `[[:wiki_link, "touhou"], [:embedded_post, "1234"]]`
+  memoize def links
+    [
+      *wiki_titles.map { |title| [:wiki_link, title] },
+      *external_links.map { |url| [:external_link, url] },
+      *embedded_post_ids.map { |id| [:embedded_post, id.to_s] },
+      *embedded_media_asset_ids.map { |id| [:embedded_media_asset, id.to_s] },
+      *linked_forum_post_ids.map { |id| [:forum_post_link, id.to_s] },
+      *linked_forum_topic_ids.map { |id| [:forum_topic_link, id.to_s] },
+    ]
+  end
+
+  # Return whether the two pieces of DText have different sets of links and media embeds.
   #
   #: (DText other) -> bool
   def links_differ?(other)
-    wiki_titles.to_set != other.wiki_titles.to_set ||
-      external_links.to_set != other.external_links.to_set ||
-      embedded_post_ids.to_set != other.embedded_post_ids.to_set ||
-      embedded_media_asset_ids.to_set != other.embedded_media_asset_ids.to_set ||
-      linked_forum_post_ids.to_set != other.linked_forum_post_ids.to_set ||
-      linked_forum_topic_ids.to_set != other.linked_forum_topic_ids.to_set
+    links.to_set != other.links.to_set
   end
 
   # Rewrite wiki links to [[old_name]] with [[new_name]]. We attempt to match the capitalization of the old tag when
@@ -519,37 +528,39 @@ class DText
     "[quote]\n#{object.creator.name} said in #{object.dtext_shortlink}:\n\n#{stripped_body}\n[/quote]\n\n"
   end
 
-  # Remove all [<tag>] blocks from the DText.
+  # Remove all [<tag>] blocks from the DText, including ones written as <tag> (or <blockquote> for quotes).
+  # Tags inside code or nodtext blocks, and closing tags that don't close anything, are left as plain text.
   #
   #: (String tag) -> String
   def strip_blocks(tag)
     n = 0
     stripped = "".dup
-    string = dtext.to_s.dup
+    html_tags = (tag == "quote") ? "quote|blockquote" : tag
 
+    # [code]...[/code], [code=ruby]...[/code], <nodtext>...</nodtext>, ```ruby\n...\n```
+    code = %r{
+      (?:\[code(?:[ \t]*=[ \t]*[a-z0-9]+)?\]|<code(?:[ \t]*=[ \t]*[a-z0-9]+)?>).*?(?:\[/code\]|</code>|\z) |
+      (?:\[nodtext\]|<nodtext>).*?(?:\[/nodtext\]|</nodtext>|\z) |
+      ^```[ \t]*[a-z0-9]*[ \t]*\r?\n.*?(?:^```[ \t]*(?=\r?$)|\z)
+    }mix
     # rubocop:disable Danbooru/RegexpSpace -- Unicode spaces after a block can be indentation, like U+3000 in Japanese text.
-    string.gsub!(/\s*\[#{tag}\](?!\])\s*/mi, "\n\n[#{tag}]\n\n")
-    string.gsub!(%r{\s*\[/#{tag}\]\s*}mi, "\n\n[/#{tag}]\n\n")
+    open_tag = /\s*(?:\[#{tag}\](?!\])|<(?:#{html_tags})>)\s*/i
+    close_tag = %r{\s*(?:\[/#{tag}\]|</(?:#{html_tags})>)\s*}i
     # rubocop:enable Danbooru/RegexpSpace
-    string.gsub!(/(?:\r?\n){3,}/, "\n\n")
-    string.strip!
 
-    string.split(/\n{2}/).each do |block|
-      case block
-      when "[#{tag}]"
+    dtext.to_s.split(/(#{code}|#{open_tag}|#{close_tag})/).each do |block|
+      if block.match?(/\A#{open_tag}\z/)
         n += 1
-
-      when "[/#{tag}]"
+        stripped << "\n\n"
+      elsif n > 0 && block.match?(/\A#{close_tag}\z/)
         n -= 1
-
-      else
-        if n == 0
-          stripped << "#{block}\n\n"
-        end
+        stripped << "\n\n"
+      elsif n == 0
+        stripped << block
       end
     end
 
-    stripped.strip
+    stripped.gsub(/(?:\r?\n){3,}/, "\n\n").strip
   end
 
   # Convert HTML to plaintext.
@@ -919,11 +930,11 @@ class DText
     text.gsub(/(#{Regexp.union(SHORTLINKS).source}) #([a-z0-9]+)/io) { $1.downcase.in?(allowed_shortlinks) ? $& : "#{$1} &num;#{$2}" }
   end
 
-  # Return the first paragraph the search string `needle` occurs in.
+  # Return the first paragraph the search string `needle` occurs in, or an empty string if it's not found.
   #
   #: (String needle) -> String
   def extract_mention(needle)
-    ActionController::Base.helpers.excerpt(strip_blocks("quote").gsub(/\r\n|\r|\n/, "\n"), needle, separator: "\n\n", radius: 1, omission: "\n[...]\n").strip
+    ActionController::Base.helpers.excerpt(strip_blocks("quote").gsub(/\r\n|\r|\n/, "\n"), needle, separator: "\n\n", radius: 1, omission: "\n[...]\n").to_s.strip
   end
 
   # Generate a short plain text excerpt from a DText string. Embedded posts and tag requests are left out, and emoji

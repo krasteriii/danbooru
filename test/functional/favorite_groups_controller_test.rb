@@ -153,6 +153,13 @@ class FavoriteGroupsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(@posts.map(&:id), @favgroup.post_ids)
       end
 
+      should "show an error for a nonexistent post" do
+        put_auth favorite_group_path(@favgroup, format: "js"), @user, params: { favorite_group: { post_ids_string: "0" }}
+
+        assert_js_notice(:error, "Cannot add invalid post(s) to favgroup: 0")
+        assert_equal([], @favgroup.reload.post_ids)
+      end
+
       should "not allow users to update favgroups belonging to other users" do
         put_auth favorite_group_path(@favgroup), create(:user), params: { favorite_group: { name: "foo" }}
 
@@ -180,7 +187,7 @@ class FavoriteGroupsControllerTest < ActionDispatch::IntegrationTest
         put_auth favorite_group_path(@member_favgroup), @member, params: { favorite_group: { is_private: true }}
 
         assert_response :success
-        assert_equal(false, @member_favgroup.is_private?)
+        assert_equal(false, @member_favgroup.reload.is_private?)
       end
     end
 

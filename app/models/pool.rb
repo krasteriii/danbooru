@@ -6,6 +6,9 @@ class Pool < ApplicationRecord
   MAX_DESCRIPTION_LENGTH = 20_000
   MAX_POST_COUNT = 25_000
 
+  # Max wiki, external, forum, and embed links in a single pool description.
+  MAX_LINKS = 1_000
+
   attribute :category, default: "series"
   array_attribute :post_ids, parse: /\d+/, cast: :to_i
   dtext_attribute :description # defines :dtext_description
@@ -18,14 +21,15 @@ class Pool < ApplicationRecord
   validates :description, length: { maximum: MAX_DESCRIPTION_LENGTH }, if: :description_changed?
   validates :post_ids, length: { maximum: MAX_POST_COUNT, too_long: "can't have more than #{MAX_POST_COUNT} posts" }, if: :post_ids_changed?
   validates :category, inclusion: { in: %w[series collection] }
-  validate :updater_can_edit_deleted
+  # Not `on: :update`, because that would skip it in `save(context: :revert)`.
+  validate :validate_no_posts_added_to_deleted_pool, if: -> { persisted? && post_ids_changed? }
   after_save :create_version, if: :saved_changes?
 
   has_many :mod_actions, as: :subject, dependent: :destroy
   has_many :reactions, as: :model, dependent: :destroy
 
   deletable
-  has_dtext_links :description
+  has_dtext_links :description, validate: { max_links: MAX_LINKS, except_on: :revert }
 
   scope :series, -> { where(category: "series") }
   scope :collection, -> { where(category: "collection") }
@@ -136,11 +140,14 @@ class Pool < ApplicationRecord
   # @rbs attributes: Array[Symbol] -- The attributes the user is allowed to change. The others are left as they are.
   # @rbs return: bool -- False if the old version is no longer valid.
   def revert_to(version, attributes:)
-    update({
+    assign_attributes({
       post_ids: version.post_ids,
       name: version.name,
       description: version.description,
     }.slice(*attributes))
+
+    # Old versions can be over the link limits, so they can still be restored after the links are removed.
+    save(context: :revert)
   end
 
   def contains?(post_id)
@@ -151,9 +158,9 @@ class Pool < ApplicationRecord
     post_ids.find_index(post_id).to_i + 1
   end
 
-  def updater_can_edit_deleted
-    if is_deleted? && !Pundit.policy!(CurrentUser.user, self).update?
-      errors.add(:base, "You cannot update pools that are deleted")
+  def validate_no_posts_added_to_deleted_pool
+    if is_deleted? && (post_ids - post_ids_was).present?
+      errors.add(:base, "You can't add posts to a deleted pool")
     end
   end
 
@@ -167,7 +174,6 @@ class Pool < ApplicationRecord
 
   def add!(post)
     return if contains?(post.id)
-    return if is_deleted?
 
     with_lock do
       update(post_ids: post_ids + [post.id])

@@ -10,8 +10,8 @@
 #   RangeParser.parse(">=5")    => [:gteq, 5]
 #   RangeParser.parse("<5")     => [:lt, 5]
 #   RangeParser.parse("<=5")    => [:lteq, 5]
-#   RangeParser.parse("5..")    => [:lteq, 5]
-#   RangeParser.parse("..5")    => [:gteq, 5]
+#   RangeParser.parse("5..")    => [:gteq, 5]
+#   RangeParser.parse("..5")    => [:lteq, 5]
 #   RangeParser.parse("5..10")  => [:between, (5..10)]
 #   RangeParser.parse("5...10") => [:between, (5...10)]
 #   RangeParser.parse("5,6,7")  => [:in, [5, 6, 7]]
@@ -147,7 +147,7 @@ class RangeParser
       string.downcase
 
     when :integer
-      Integer(string) # raises ArgumentError if string is invalid
+      Integer(string, 10) # raises ArgumentError if string is invalid
 
     when :float
       Float(string) # raises ArgumentError if string is invalid

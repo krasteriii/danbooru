@@ -167,19 +167,13 @@ class PoolTest < ActiveSupport::TestCase
 
       context "to a deleted pool" do
         setup do
-          # must be a builder to update deleted pools.
-          CurrentUser.user = create(:builder_user)
-
-          @pool.update(is_deleted: true)
+          @pool.update!(is_deleted: true)
           @pool.update(post_ids: @pool.post_ids + [@p2.id])
         end
 
-        should "add the post to the pool" do
-          assert_equal([@p1.id, @p2.reload.id], @pool.reload.post_ids)
-        end
-
-        should "increment the post count" do
-          assert_equal(2, @pool.reload.post_count)
+        should "not add the post to the pool" do
+          assert_equal(["You can't add posts to a deleted pool"], @pool.errors.full_messages)
+          assert_equal([@p1.id], @pool.reload.post_ids)
         end
       end
     end
@@ -312,6 +306,19 @@ class PoolTest < ActiveSupport::TestCase
 
     context "when validating the description" do
       should validate_length_of(:description).is_at_most(20_000)
+
+      should "not allow more than #{Pool::MAX_LINKS} links" do
+        valid_description = (1..Pool::MAX_LINKS).map { |i| "[[tag_#{i}]]" }.join(" ")
+        assert_equal(true, build(:pool, description: valid_description).valid?)
+
+        invalid_pool = build(:pool, description: "#{valid_description} topic #1").tap(&:validate)
+        assert_equal(["can't include more than #{Pool::MAX_LINKS} links"], invalid_pool.errors[:description])
+      end
+
+      should "not allow links longer than 2048 bytes" do
+        pool = build(:pool, description: "https://www.example.com/#{"a" * 3000}").tap(&:validate)
+        assert_equal(["can't include links longer than 2048 bytes"], pool.errors[:description])
+      end
     end
 
     context "when normalizing the description" do
