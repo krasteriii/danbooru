@@ -8,9 +8,11 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "index action" do
-      should "render" do
+      should "list the jobs" do
         get jobs_path
+
         assert_response :success
+        assert_select "td", text: "Prune Bans"
       end
 
       should "show the Good Jobs link to superadmins only" do
@@ -25,6 +27,42 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search(status: "queued").with { [@job] }
       should respond_to_search(status: "finished").with { [] }
       should respond_to_search(status: "discarded").with { [] }
+      should respond_to_search(name: "prune bans").with { @job }
+      should respond_to_search(name: "prune posts").with { [] }
+
+      should "filter jobs by status" do
+        finished_job = create(:good_job, performed_at: 1.minute.ago, finished_at: 1.minute.ago)
+        discarded_job = create(:good_job, performed_at: 1.minute.ago, finished_at: 1.minute.ago, error: "RuntimeError: failed")
+
+        get jobs_path(search: { status: "queued" }), as: :json
+        assert_equal([@job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { status: "finished" }), as: :json
+        assert_equal([discarded_job.id, finished_job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { status: "discarded" }), as: :json
+        assert_equal([discarded_job.id], response.parsed_body.pluck("id"))
+      end
+
+      should "order jobs by date" do
+        other_job = create(:good_job, created_at: 1.day.ago, updated_at: 1.day.from_now, scheduled_at: 1.day.from_now, performed_at: 1.hour.ago, finished_at: 1.hour.ago)
+        @job.update!(performed_at: 1.day.ago, finished_at: 1.minute.ago)
+
+        get jobs_path(search: { order: "created_at" }), as: :json
+        assert_equal([@job.id, other_job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { order: "updated_at" }), as: :json
+        assert_equal([other_job.id, @job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { order: "scheduled_at" }), as: :json
+        assert_equal([other_job.id, @job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { order: "performed_at" }), as: :json
+        assert_equal([other_job.id, @job.id], response.parsed_body.pluck("id"))
+
+        get jobs_path(search: { order: "finished_at" }), as: :json
+        assert_equal([@job.id, other_job.id], response.parsed_body.pluck("id"))
+      end
 
       should "return 422 for name and status params that aren't strings" do
         get jobs_path, params: { search: { name: ["a"] }}, as: :json
@@ -45,6 +83,13 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
 
         should "not allow non-admins to search by params" do
           get jobs_path(search: @search), as: :json
+
+          assert_response :success
+          assert_equal([], response.parsed_body)
+        end
+
+        should "not allow members to search by params" do
+          get_auth jobs_path(search: @search), create(:user), as: :json
 
           assert_response :success
           assert_equal([], response.parsed_body)
@@ -94,10 +139,12 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "cancel action" do
-      should "work" do
-        GoodJob::Job.any_instance.stubs(:status).returns(:queued)
+      should "discard the job" do
         put_auth cancel_job_path(@job), @user, xhr: true
+
         assert_response :success
+        assert_equal(:discarded, @job.reload.status)
+        assert_match(/Canceled/, @job.error)
       end
 
       should "not allow moderators to cancel jobs" do
@@ -109,11 +156,13 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "retry action" do
-      should "work" do
+      should "put the job back in the queue" do
         @job.discard_job("Canceled")
         @job.active_job.class.stubs(:queue_adapter).returns(GoodJob::Adapter.new)
         put_auth retry_job_path(@job), @user, xhr: true
+
         assert_response :success
+        assert_nil(@job.reload.finished_at)
       end
 
       should "not allow moderators to retry jobs" do
@@ -126,10 +175,12 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "run action" do
-      should "work" do
-        GoodJob::Job.any_instance.stubs(:status).returns(:queued)
+      should "schedule the job to run now" do
+        @job.update!(scheduled_at: 1.day.from_now)
         put_auth run_job_path(@job), @user, xhr: true
+
         assert_response :success
+        assert_in_delta(Time.zone.now, @job.reload.scheduled_at, 1.minute)
       end
 
       should "not allow moderators to run jobs" do
@@ -141,7 +192,7 @@ class JobsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "destroy action" do
-      should "work" do
+      should "delete the job" do
         delete_auth job_path(@job), @user, xhr: true
         assert_response :success
         assert_equal(false, GoodJob::Job.exists?(@job.id))

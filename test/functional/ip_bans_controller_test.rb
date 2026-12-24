@@ -10,7 +10,9 @@ class IpBansControllerTest < ActionDispatch::IntegrationTest
     context "new action" do
       should "render" do
         get_auth new_ip_ban_path, @admin
+
         assert_response :success
+        assert_select "input[name='ip_ban[ip_addr]']"
       end
 
       should "render with an unknown category" do
@@ -68,9 +70,30 @@ class IpBansControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
       end
 
-      should "render" do
-        get_auth ip_bans_path, @admin
+      should "render for moderators but not for members" do
+        get_auth ip_bans_path, create(:moderator_user)
         assert_response :success
+
+        get_auth ip_bans_path, create(:user)
+        assert_response 403
+      end
+
+      should "list the IP bans" do
+        get_auth ip_bans_path, @admin
+
+        assert_response :success
+        assert_select "td", text: /#{@ip_ban.ip_addr}/
+      end
+
+      should "show which bans are deleted and let them be undeleted" do
+        as(@admin) { @other_ban.update!(is_deleted: true) }
+        get_auth ip_bans_path, @admin
+
+        assert_response :success
+        assert_select "#ip-ban-#{@other_ban.id} td", text: "Deleted"
+        assert_select "#ip-ban-#{@other_ban.id} a[data-params='ip_ban[is_deleted]=false']", text: "Undelete"
+        assert_select "#ip-ban-#{@ip_ban.id} td", text: "Deleted", count: 0
+        assert_select "#ip-ban-#{@ip_ban.id} a[data-params='ip_ban[is_deleted]=true']", text: "Delete"
       end
 
       should "ignore orders with Unicode characters" do
@@ -82,6 +105,18 @@ class IpBansControllerTest < ActionDispatch::IntegrationTest
       should ip_bans.search_params.with { [@other_ban, @subnet_ban, @ip_ban] }
       should ip_bans.search_params(ip_addr: -> { @ip_ban.ip_addr }).with { @ip_ban }
       should ip_bans.search_params(reason_matches: "malware").with { @other_ban }
+      should ip_bans.search_params(order: "created_at_asc").with { [@ip_ban, @subnet_ban, @other_ban] }
+
+      should "list bans that were never hit last when ordering by the last hit" do
+        @ip_ban.update!(last_hit_at: 1.day.ago)
+        @subnet_ban.update!(last_hit_at: 1.hour.ago)
+
+        get_auth ip_bans_path(search: { order: "last_hit_at" }), @admin, as: :json
+        assert_equal([@subnet_ban.id, @ip_ban.id, @other_ban.id], response.parsed_body.pluck("id"))
+
+        get_auth ip_bans_path(search: { order: "last_hit_at_asc" }), @admin, as: :json
+        assert_equal([@ip_ban.id, @subnet_ban.id, @other_ban.id], response.parsed_body.pluck("id"))
+      end
 
       should ip_bans.search_params(creator_name: -> { @admin.name }).with { @subnet_ban }
       should ip_bans.search_params(creator: { level: User::Levels::ADMIN }).with { @subnet_ban }
@@ -98,6 +133,7 @@ class IpBansControllerTest < ActionDispatch::IntegrationTest
         get_auth ip_ban_path(@ip_ban), @admin, as: :json
 
         assert_response :success
+        assert_equal(@ip_ban.id, response.parsed_body["id"])
       end
 
       should "render 403 for an unauthorized user" do

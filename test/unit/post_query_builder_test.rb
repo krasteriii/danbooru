@@ -407,6 +407,24 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
       assert_tag_match([post1], "ordfav:#{CurrentUser.user.name} filetype:jpg")
     end
 
+    should "order ordfav: searches by when the posts were favorited instead of by ID" do
+      post1 = create(:post)
+      post2 = create(:post)
+      create(:favorite, post: post2, user: CurrentUser.user)
+      create(:favorite, post: post1, user: CurrentUser.user)
+
+      assert_tag_match([post1, post2], "ordfav:#{CurrentUser.user.name}")
+    end
+
+    should "order ordvote: searches by when the posts were voted on instead of by ID" do
+      post1 = create(:post)
+      post2 = create(:post)
+      create(:post_vote, post: post2, user: CurrentUser.user, score: 1)
+      create(:post_vote, post: post1, user: CurrentUser.user, score: 1)
+
+      assert_tag_match([post1, post2], "ordvote:#{CurrentUser.user.name}")
+    end
+
     should "return posts for the ordvote:<name> metatag" do
       post1 = create(:post)
       post2 = create(:post)
@@ -573,6 +591,24 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
       assert_tag_match([posts[0]], "user:#{users[0].name}")
       assert_tag_match([posts[1]], "-user:#{users[0].name}")
       assert_tag_match([posts[1]], "filetype:jpg -user:#{users[0].name}")
+      assert_tag_match(posts.reverse, "user:any")
+      assert_tag_match([], "user:none")
+      assert_tag_match([], "user:does_not_exist")
+    end
+
+    should "return posts for the ai:<tag> metatag" do
+      tag = create(:tag, name: "solo")
+      create(:tag_alias, antecedent_name: "1person", consequent_name: "solo")
+      posts = create_list(:post, 3)
+      create(:ai_tag, media_asset: posts[0].media_asset, tag: tag, score: 90)
+      create(:ai_tag, media_asset: posts[1].media_asset, tag: tag, score: 30)
+
+      assert_tag_match([posts[0]], "ai:solo")
+      assert_tag_match([posts[0]], "ai:1person")
+      assert_tag_match([posts[2], posts[1]], "-ai:solo")
+      assert_tag_match([posts[1]], "ai:solo,<50%")
+      assert_tag_match([posts[2]], "ai:solo,0")
+      assert_tag_match([], "ai:does_not_exist")
     end
 
     should "return posts for the approver:<name> metatag" do
@@ -1670,6 +1706,26 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
       assert_tag_match([posts.first], "id:#{posts.first.id} order:none")
     end
 
+    should_when_fixed "sort posts with the same tag count by ID (#7201)" do
+      post1 = create(:post, tag_string: "aaa")
+      post2 = create(:post, tag_string: "bbb")
+      post3 = create(:post, tag_string: "ccc")
+
+      assert_tag_match([post3, post2, post1], "order:tagcount")
+    end
+
+    should "order date: and age: searches by upload date instead of ID" do
+      p1 = create(:post, created_at: 1.day.ago)
+      p2 = create(:post, created_at: 3.days.ago)
+      p3 = create(:post, created_at: 2.days.ago)
+
+      assert_tag_match([p1, p3, p2], "age:<1w")
+      assert_tag_match([p1, p3, p2], "age:<1w order:id_desc")
+      assert_tag_match([p2, p3, p1], "age:<1w order:id")
+      assert_tag_match([p1, p3, p2], "date:>=#{1.week.ago.to_date}")
+      assert_tag_match([p2, p3, p1], "date:>=#{1.week.ago.to_date} order:id_asc")
+    end
+
     should "ignore invalid category tag count orders" do
       p1 = create(:post, tag_string: "a b c")
       p2 = create(:post, tag_string: "a")
@@ -1722,6 +1778,7 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
         assert_tag_match([p2, p1, p3], "id:#{p2.id},#{p1.id},#{p3.id} order:Custom")
         assert_tag_match([], "id:>0 order:custom")
         assert_tag_match([], "id:1,2 id:2,3 order:custom")
+        assert_tag_match([], "(id:#{p1.id} or id:#{p2.id}) order:custom")
         assert_tag_match([], "order:custom")
       end
     end
@@ -1737,6 +1794,13 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
 
       assert_tag_match([post], "order:modqueue")
       assert_tag_match([post], "order:modqueue random:1")
+
+      flagged_post = create(:post)
+      create(:post_flag, post: flagged_post)
+      pending_post = create(:post, is_pending: true, created_at: 1.day.ago)
+
+      assert_tag_match([flagged_post, pending_post], "is:modqueue order:modqueue")
+      assert_tag_match([pending_post, flagged_post], "is:modqueue order:modqueue_asc")
     end
 
     should "return posts for a filesize search" do
@@ -1745,6 +1809,9 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
       assert_tag_match([post], "filesize:1mb")
       assert_tag_match([post], "filesize:1000kb")
       assert_tag_match([post], "filesize:1048576b")
+      assert_tag_match([post], "filesize:>=1mb")
+      assert_tag_match([], "filesize:>1mb")
+      assert_tag_match([], "filesize:>1024kb")
     end
 
     should "return posts for an unaliased:<tag> search" do
@@ -1881,6 +1948,10 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
       assert_search_error("order:score ordpool:a")
       assert_search_error("ordfav:a ordpool:b")
       assert_search_error("ordvote:a ordpool:b")
+    end
+
+    should_when_fixed "not allow unknown orders (#7006)" do
+      assert_search_error("order:width")
     end
 
     should "not allow metatags that can't be used more than once" do
@@ -2027,7 +2098,7 @@ class PostQueryBuilderTest < ActiveSupport::TestCase
     end
 
     context "a blank search" do
-      should "should execute a search" do
+      should "execute a search" do
         assert_fast_count(1, "", {}, { estimate_count: false })
         assert_nothing_raised { PostQuery.new("").fast_count(estimate_count: true) }
       end

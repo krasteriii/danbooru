@@ -222,6 +222,24 @@ class ForumPostTest < ActiveSupport::TestCase
       assert_not_equal(@original_topic_updated_at.to_s, @topic.reload.updated_at.to_s)
     end
 
+    should "update the topic's response count when created and destroyed" do
+      post = create(:forum_post, topic: @topic)
+      assert_equal(1, @topic.reload.response_count)
+
+      post.reload.destroy!
+      assert_equal(0, @topic.reload.response_count)
+    end
+
+    should "not be undeletable while its topic is deleted" do
+      post = create(:forum_post, topic: @topic, is_deleted: true)
+      @topic.update!(is_deleted: true, updater: create(:moderator_user))
+      moderator = create(:moderator_user)
+      as(moderator) { post.reload.undelete!(moderator) }
+
+      assert_equal(["Can't undelete post without undeleting the topic first"], post.errors.full_messages)
+      assert_equal(true, post.reload.is_deleted?)
+    end
+
     should "update the topic when updated only for the original post" do
       posts = []
       3.times do
@@ -411,6 +429,49 @@ class ForumPostTest < ActiveSupport::TestCase
       should "not count wiki links toward the forum link limit" do
         forum_links = (1..ForumPost::MAX_FORUM_LINKS).map { |i| "forum ##{i}" }.join(" ")
         assert_equal(true, build(:forum_post, body: "#{forum_links} [[touhou]] [[kantai_collection]]").valid?)
+      end
+
+      should "not allow more than 5 images" do
+        assert_equal(true, build(:forum_post, body: "!post #1\n!post #2\n!post #3\n!asset #4\n!asset #5").valid?)
+
+        forum_post = build(:forum_post, body: "!post #1\n!post #2\n!post #3\n!asset #4\n!asset #5\n!asset #6").tap(&:validate)
+        assert_equal(["can't include more than 5 images"], forum_post.errors[:body])
+      end
+
+      should "not allow more than 5 stickers" do
+        assert_equal(true, build(:forum_post, body: ":smile:\n\n" * 5).valid?)
+
+        forum_post = build(:forum_post, body: ":smile:\n\n" * 6).tap(&:validate)
+        assert_equal(["can't include more than 5 stickers"], forum_post.errors[:body])
+      end
+
+      should "not allow more than 100 emoji" do
+        assert_equal(true, build(:forum_post, body: "hi #{":smile: " * 100}").valid?)
+
+        forum_post = build(:forum_post, body: "hi #{":smile: " * 101}").tap(&:validate)
+        assert_equal(["can't include more than 100 emojis"], forum_post.errors[:body])
+      end
+
+      should "not allow videos larger than 1 MB" do
+        small_video = create(:post, rating: "g", file_ext: "mp4", file_size: 1.megabyte)
+        large_video = create(:post, rating: "g", file_ext: "mp4", file_size: 1.megabyte + 1)
+        large_image = create(:post, rating: "g", file_ext: "jpg", file_size: 10.megabytes)
+
+        assert_equal(true, build(:forum_post, body: "!post ##{small_video.id}").valid?)
+        assert_equal(true, build(:forum_post, body: "!post ##{large_image.id}").valid?)
+
+        forum_post = build(:forum_post, body: "!post ##{large_video.id}").tap(&:validate)
+        assert_equal(["can't include videos larger than 1 MB"], forum_post.errors[:body])
+      end
+
+      should "not allow media assets that are videos larger than 1 MB" do
+        small_video = create(:media_asset, file_ext: "mp4", file_size: 1.megabyte)
+        large_video = create(:media_asset, file_ext: "mp4", file_size: 1.megabyte + 1)
+
+        assert_equal(true, build(:forum_post, body: "!asset ##{small_video.id}").valid?)
+
+        forum_post = build(:forum_post, body: "!asset ##{large_video.id}").tap(&:validate)
+        assert_equal(["can't include videos larger than 1 MB"], forum_post.errors[:body])
       end
 
       should "not allow NSFW media embeds" do

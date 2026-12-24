@@ -59,12 +59,52 @@ class PoolVersionsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#pool-version-#{@versions[2].id}", false
       end
 
+      should respond_to_search(post_id: "1").with { @versions[1] }
+      should respond_to_search(post_id: "4").with { @versions[2] }
+      should respond_to_search(updater_name: -> { @user2.name }).with { @versions[1] }
+      should respond_to_search(is_new: "true").with { @versions[0] }
+      should respond_to_search(is_new: "false").with { [@versions[2], @versions[1]] }
+
+      should "search versions by name" do
+        other_pool = as(@user) { create(:pool, name: "Beautiful Smile") }
+
+        get pool_versions_path(search: { name_contains: "beautiful smi" }), as: :json
+        assert_equal([other_pool.versions.sole.id], response.parsed_body.pluck("id"))
+
+        get pool_versions_path(search: { name_contains: "*smile" }), as: :json
+        assert_equal([other_pool.versions.sole.id], response.parsed_body.pluck("id"))
+      end
+
       should "order versions with the same update time by id" do
         @versions.update_all(updated_at: Time.zone.now) # rubocop:disable Rails/SkipsModelValidations
 
         get pool_versions_path, params: { search: { pool_id: @pool.id }}, as: :json
         assert_response :success
         assert_equal(@versions.ids.sort.reverse, response.parsed_body.pluck("id"))
+      end
+
+      should "show renamed pools and removed posts" do
+        as(@user) { @pool.update!(name: "new_name", post_ids: "1 2 4 5") }
+        version = @pool.versions.last
+
+        get pool_versions_path
+        assert_response :success
+        assert_select "#pool-version-#{version.id} td.diff-body", text: /Rename:/
+        assert_select "#pool-version-#{version.id} .diff-list ins a[href='#{post_path(5)}']", text: "5"
+        assert_select "#pool-version-#{version.id} .diff-list del a[href='#{post_path(3)}']", text: "3"
+        assert_select "#pool-version-#{@versions[2].id} td.diff-body", text: /Rename:/, count: 0
+      end
+
+      should "let members revert to a version when showing a single pool" do
+        revert_link = "a[data-method=put][href='#{revert_pool_path(@pool, version_id: @versions[0].id)}']"
+
+        get pool_versions_path(search: { pool_id: @pool.id })
+        assert_response :success
+        assert_select revert_link, count: 0
+
+        get_auth pool_versions_path(search: { pool_id: @pool.id }), @user
+        assert_response :success
+        assert_select revert_link, text: "Revert to"
       end
 
       should "show reordered posts as a change" do
@@ -77,14 +117,55 @@ class PoolVersionsControllerTest < ActionDispatch::IntegrationTest
       end
     end
 
-    context "diff action" do
-      should "render" do
-        @post = as(@user) { create(:post) }
-        @pool = as(@user) { create(:pool) }
-        as(@user) { @pool.update(name: "blah", description: "desc", post_ids: [@post.id]) }
+    context "when the archive service isn't configured" do
+      should "return a 501 error" do
+        PoolVersion.stubs(:enabled?).returns(false)
+        get pool_versions_path
 
-        get diff_pool_version_path(@pool.versions.last.id)
+        assert_response 501
+        assert_select "p", text: /This feature isn't available/
+      end
+    end
+
+    context "search action" do
+      should "keep the search params in the form" do
+        get search_pool_versions_path(search: { updater_name: "foo", name_contains: "bar" })
+
         assert_response :success
+        assert_select "form[action='#{pool_versions_path}']" do
+          assert_select "input[name='search[updater_name]'][value=foo]"
+          assert_select "input[name='search[name_contains]'][value=bar]"
+        end
+      end
+    end
+
+    context "diff action" do
+      should "show the changes to the description" do
+        pool = as(@user) { create(:pool, description: "old text") }
+        as(create(:user)) { pool.update!(description: "new text") }
+
+        get diff_pool_version_path(pool.versions.last)
+        assert_response :success
+        assert_select ".diff-body del", text: "old"
+        assert_select ".diff-body ins", text: "new"
+      end
+
+      should "say when the description didn't change" do
+        pool = as(@user) { create(:pool) }
+        as(create(:user)) { pool.update!(name: "new name") }
+
+        get diff_pool_version_path(pool.versions.last)
+        assert_response :success
+        assert_select "#a-diff p", text: "No changes to description."
+        assert_select ".diff-body", count: 0
+      end
+
+      should "say when there is no earlier version" do
+        pool = as(@user) { create(:pool) }
+
+        get diff_pool_version_path(pool.versions.sole)
+        assert_response :success
+        assert_select "#a-diff p", text: "No versions to compare!"
       end
     end
   end

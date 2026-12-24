@@ -101,6 +101,12 @@ class TagAliasTest < ActiveSupport::TestCase
       assert_equal(["hair_ribbon", "kirisama_marisa"], TagAlias.to_aliased(["/hr", "/km"]))
     end
 
+    should "not expand abbreviations of empty tags in TagAlias.to_aliased" do
+      create(:tag, name: "hair_ribbon", post_count: 0)
+
+      assert_equal(["/hr"], TagAlias.to_aliased(["/hr"]))
+    end
+
     context "saved searches" do
       should "move saved searches" do
         @ss1 = create(:saved_search, query: "123 ... 456", user: CurrentUser.user)
@@ -324,6 +330,15 @@ class TagAliasTest < ActiveSupport::TestCase
         assert_equal(%w[-https://x.com/222 -https://x.com/333 https://x.com/111 https://x.com/444], @artist2.url_array)
       end
 
+      should "keep the new artist's group name if both artists have one" do
+        create(:artist, name: "aaa", group_name: "g_aaa")
+        @new_artist = create(:artist, name: "bbb", group_name: "g_bbb")
+
+        TagAlias.approve!(antecedent_name: "aaa", consequent_name: "bbb", approver: @admin)
+
+        assert_equal("g_bbb", @new_artist.reload.group_name)
+      end
+
       should "move the is_banned flag from the old artist entry to the new artist entry" do
         @old_artist = create(:artist, name: "old_artist", is_banned: true)
         @new_artist = create(:artist, name: "new_artist", is_banned: false)
@@ -387,6 +402,7 @@ class TagAliasTest < ActiveSupport::TestCase
       create(:tag_alias, antecedent_name: "new_asuka", consequent_name: "asuka", status: "active")
 
       assert_equal("deleted", ti.reload.status)
+      assert_equal(0, ti.mod_actions.count)
     end
   end
 end

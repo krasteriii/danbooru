@@ -13,6 +13,28 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
   end
 
   context "The post versions controller" do
+    context "when the archive service isn't configured" do
+      should "return a 501 error" do
+        PostVersion.stubs(:enabled?).returns(false)
+        get post_versions_path
+
+        assert_response 501
+        assert_select "p", text: /This feature isn't available/
+      end
+    end
+
+    context "search action" do
+      should "keep the search params in the form" do
+        get search_post_versions_path(search: { updater_name: "foo", source_changed: "true" })
+
+        assert_response :success
+        assert_select "form[action='#{post_versions_path}']" do
+          assert_select "input[name='search[updater_name]'][value=foo]"
+          assert_select "select[name='search[source_changed]'] option[selected][value=true]"
+        end
+      end
+    end
+
     context "index action" do
       should "return 422 for tag change params that aren't strings" do
         get_auth post_versions_path, @user, params: { search: { changed_tags: ["tagme"] }}, as: :json
@@ -115,6 +137,46 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#post-version-#{@post.versions[1].id} del:not(.diff-obsolete)", text: "tagme"
       end
 
+      should "let members undo edits and revert to a version, except the first version's edit" do
+        versions = @post.versions
+        get post_versions_path(search: { post_id: @post.id })
+        assert_response :success
+        assert_select "a.post-version-undo-link", count: 0
+        assert_select "a", text: "Revert to", count: 0
+
+        get_auth post_versions_path(search: { post_id: @post.id }), @user
+        assert_response :success
+        assert_select "a[data-method=put][href='#{undo_post_version_path(versions[1])}']", text: "Undo"
+        assert_select "a[data-method=put][href='#{undo_post_version_path(versions[0])}']", count: 0
+        assert_select "a[data-method=put][href='#{revert_post_path(@post, version_id: versions[0].id)}']", text: "Revert to"
+
+        get_auth post_versions_path, @user
+        assert_response :success
+        assert_select "a.post-version-undo-link", text: "Undo", count: 2
+        assert_select "a", text: "Revert to", count: 0
+      end
+
+      should "not let banned users undo edits or revert to a version" do
+        get_auth post_versions_path(search: { post_id: @post.id }), create(:banned_user)
+
+        assert_response :success
+        assert_select "#post-version-#{@post.versions[0].id}"
+        assert_select "a.post-version-undo-link", count: 0
+        assert_select "a", text: "Revert to", count: 0
+      end
+
+      should "let builders select several edits to undo" do
+        get_auth post_versions_path(search: { post_id: @post.id }), @user
+        assert_response :success
+        assert_select ".post-version-select-checkbox", count: 0
+
+        get_auth post_versions_path(search: { post_id: @post.id }), create(:builder_user)
+        assert_response :success
+        assert_select "#post-version-select-all-checkbox"
+        assert_select "#post-version-#{@post.versions[0].id} .post-version-select-checkbox[disabled]"
+        assert_select "#post-version-#{@post.versions[1].id} .post-version-select-checkbox:not([disabled])"
+      end
+
       should "show the tags added by the first version" do
         get post_versions_path(search: { post_id: @post.id })
 
@@ -130,6 +192,17 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
 
         assert_response :success
         assert_select "#post-version-#{version.id} .tags-column a[href='#{posts_path(tags: "rating:none")}']", text: "none"
+      end
+
+      should "collapse the tags of versions with a large number of tags" do
+        stub_const(PostVersion, :MAX_DISPLAY_TAGS, 1) do
+          get post_versions_path(search: { post_id: @post.id })
+        end
+
+        assert_response :success
+        assert_select "#post-version-#{@post.versions[1].id} .tags-column details", text: /2 tags\s+1 2/
+        assert_select "#post-version-#{@post.versions[1].id} .edits-column details", text: /2 tags added\s+1 2/
+        assert_select "#post-version-#{@post.versions[1].id} .edits-column details", text: /1 tag removed\s+tagme/
       end
 
       should "show edits to posts that don't exist" do
@@ -265,6 +338,29 @@ class PostVersionsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("e", @post.reload.rating)
         assert_equal("3 tagme", @post.tag_string)
         assert_equal("http://blah.com", @post.source)
+      end
+
+      should "undo adding a parent" do
+        as(@user) { travel(6.hours) { @post.update!(parent_id: @post2.id) } }
+
+        put_auth undo_post_version_path(@post.versions.last), @user
+
+        assert_response :redirect
+        assert_nil(@post.reload.parent_id)
+        assert_equal("2 3", @post.tag_string)
+      end
+
+      should "undo removing a parent" do
+        as(@user) do
+          travel(6.hours) { @post.update!(parent_id: @post2.id) }
+          travel(8.hours) { @post.update!(parent_id: nil) }
+        end
+
+        put_auth undo_post_version_path(@post.versions.last), @user
+
+        assert_response :redirect
+        assert_equal(@post2.id, @post.reload.parent_id)
+        assert_equal("2 3", @post.tag_string)
       end
 
       should "show the validation errors if undoing the edit would make the post invalid" do

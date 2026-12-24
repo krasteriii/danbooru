@@ -23,10 +23,12 @@ class ModActionsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "index action" do
-      should "work" do
-        create(:mod_action)
+      should "list the mod actions" do
+        mod_action = create(:mod_action)
         get mod_actions_path
+
         assert_response :success
+        assert_select "#mod-action-#{mod_action.id} .created-column a[href='#{user_path(mod_action.creator)}']", text: mod_action.creator.pretty_name
       end
 
       should "work for `Accept: */*`" do
@@ -56,6 +58,24 @@ class ModActionsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(0, response.parsed_body.count)
       end
 
+      should "only show DMCA request actions to superadmins" do
+        mod_action = create(:mod_action, category: "dmca_request_handled")
+
+        get_auth mod_actions_path, create(:admin_user), as: :json
+        assert_response :success
+        assert_equal([], response.parsed_body)
+
+        get_auth mod_action_path(mod_action), create(:admin_user), as: :json
+        assert_response 403
+
+        get_auth mod_actions_path, create(:superadmin_user), as: :json
+        assert_response :success
+        assert_equal([mod_action.id], response.parsed_body.pluck("id"))
+
+        get_auth mod_action_path(mod_action), create(:superadmin_user), as: :json
+        assert_response :success
+      end
+
       should "hide email address update actions from non-moderators" do
         create(:mod_action, category: "email_address_update")
 
@@ -65,6 +85,22 @@ class ModActionsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(0, response.parsed_body.count)
       end
 
+      should "hide password, backup code, and 2FA actions from non-moderators" do
+        create(:mod_action, category: "user_password_change")
+        create(:mod_action, category: "user_password_reset")
+        create(:mod_action, category: "backup_code_send")
+        create(:mod_action, category: "user_2fa_disable")
+        create(:mod_action, category: "user_logout")
+
+        get mod_actions_path, as: :json
+        assert_response :success
+        assert_equal(0, response.parsed_body.count)
+
+        get_auth mod_actions_path, create(:moderator_user), as: :json
+        assert_response :success
+        assert_equal(5, response.parsed_body.count)
+      end
+
       context "searching" do
         setup do
           @mod_action = create(:mod_action, description: "blah")
@@ -72,6 +108,7 @@ class ModActionsControllerTest < ActionDispatch::IntegrationTest
         end
 
         should respond_to_search.with { [@promote_action, @mod_action] }
+        should respond_to_search(order: "created_at_asc").with { [@mod_action, @promote_action] }
         should respond_to_search(category: ModAction.categories["user_level_change"].to_s).with { @promote_action }
         should respond_to_search(description_matches: "blah").with { @mod_action }
 
@@ -98,7 +135,7 @@ class ModActionsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "show action" do
-      should "work" do
+      should "render" do
         @mod_action = create(:mod_action)
         get mod_action_path(@mod_action)
         assert_redirected_to mod_actions_path(search: { id: @mod_action.id })

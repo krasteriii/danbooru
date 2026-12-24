@@ -8,6 +8,16 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
       @post = create(:post)
     end
 
+    should "redirect to the front page when comments are disabled" do
+      Danbooru.config.stubs(:comments_enabled?).returns(false)
+
+      get comments_path
+      assert_redirected_to root_path
+
+      get comments_path(format: :json)
+      assert_response :success
+    end
+
     context "index action" do
       should "return 400 for a post_id param that isn't a string or integer for .js" do
         get comments_path(post_id: [@post.id]), xhr: true
@@ -57,6 +67,17 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           assert_select ".new-comment a", count: 1, text: "Leave a comment"
         end
 
+        should "only show posts that match the tags param" do
+          other_post = create(:post, tag_string: "touhou")
+          create(:comment, post: @post)
+          create(:comment, post: other_post)
+          get comments_path(group_by: "post", tags: "touhou")
+
+          assert_response :success
+          assert_select "#p-index-by-post > div.post", count: 1
+          assert_select "div#post_#{other_post.id}", count: 1
+        end
+
         should "not bump posts with nonbumping comments" do
           create(:comment, post: @post, do_not_bump_post: true)
           get comments_path(group_by: "post")
@@ -75,11 +96,13 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "grouped by comment" do
-        should "render" do
+        should "list the comments" do
           create(:comment)
 
           get comments_path(group_by: "comment")
+
           assert_response :success
+          assert_select "article.comment", count: 1
         end
 
         should "only keep the page and group_by params in the login links for anonymous users" do
@@ -159,6 +182,32 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           should comments.search_params(is_edited: "true").with { @user_comment }
           should comments.search_params(is_edited: "false").with { [@deleted_comment, @mod_comment] }
           should comments.search_params(creator_name: -> { @deleted_comment.creator.name }).with { [] }
+
+          should comments.with_params(group_by: "comment").search_params(order: "id_asc").with { [@user_comment, @mod_comment, @deleted_comment] }
+
+          should "order comments by post" do
+            @user_comment.update!(post: create(:post))
+
+            get_auth comments_path(group_by: "comment", search: { order: "post_id" }), @user, as: :json
+            assert_equal([@user_comment.id, @deleted_comment.id, @mod_comment.id], response.parsed_body.pluck("id"))
+          end
+
+          should "order comments by date" do
+            @user_comment.update!(created_at: 1.hour.from_now, updated_at: 1.hour.ago)
+            @mod_comment.update!(created_at: 1.hour.ago, updated_at: 2.hours.from_now)
+
+            get_auth comments_path(group_by: "comment", search: { order: "created_at" }), @user, as: :json
+            assert_equal([@user_comment.id, @deleted_comment.id, @mod_comment.id], response.parsed_body.pluck("id"))
+
+            get_auth comments_path(group_by: "comment", search: { order: "created_at_asc" }), @user, as: :json
+            assert_equal([@mod_comment.id, @deleted_comment.id, @user_comment.id], response.parsed_body.pluck("id"))
+
+            get_auth comments_path(group_by: "comment", search: { order: "updated_at" }), @user, as: :json
+            assert_equal([@mod_comment.id, @deleted_comment.id, @user_comment.id], response.parsed_body.pluck("id"))
+
+            get_auth comments_path(group_by: "comment", search: { order: "updated_at_asc" }), @user, as: :json
+            assert_equal([@user_comment.id, @deleted_comment.id, @mod_comment.id], response.parsed_body.pluck("id"))
+          end
         end
 
         should "return an error for a numeric search with too many items" do
@@ -220,6 +269,13 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           should respond_to_search(post_tags_match: "touhou").with { @mod_comment }
           should respond_to_search(creator_name: -> { @user.name }).with { @user_comment }
           should respond_to_search(creator: { level: User::Levels::MODERATOR }).with { @mod_comment }
+
+          should "search by a wildcard in the creator's name" do
+            comment = create(:comment, creator: create(:user, name: "wildcard_tester"))
+
+            get comments_path(group_by: "comment", search: { creator_name: "wildcard_t*" }), as: :json
+            assert_equal([comment.id], response.parsed_body.pluck("id"))
+          end
         end
       end
 
@@ -229,11 +285,12 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           assert_response 406
         end
 
-        should "render" do
+        should "list the comments in the atom feed" do
           @comment = create(:comment, post: @post)
           get comments_path(format: "atom")
 
           assert_response :success
+          assert_select "entry content", text: /#{@comment.body}/
         end
 
         should "title entries with the post's characters, copyrights and artists" do
@@ -286,6 +343,15 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "for a deleted comment" do
+        should "show the creator, but not the body, to the creator themselves" do
+          comment = create(:comment, is_deleted: true)
+          get_auth comment_path(comment), comment.creator, as: :json
+
+          assert_response :success
+          assert_equal(comment.creator_id, response.parsed_body["creator_id"])
+          assert_nil(response.parsed_body["body"])
+        end
+
         should "not show the creator, updater, or body to non-Moderators" do
           @comment = create(:comment, post: @post, is_deleted: true)
           get comment_path(@comment.id), as: :json
@@ -305,6 +371,7 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
         get_auth edit_comment_path(@comment.id), @comment.creator
 
         assert_response :success
+        assert_select "textarea[name='comment[body]']", text: @comment.body
       end
 
       should "render for a moderator" do
@@ -312,6 +379,7 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
         get_auth edit_comment_path(@comment.id), @mod
 
         assert_response :success
+        assert_select "textarea[name='comment[body]']", text: @comment.body
       end
 
       should "not render for anyone else" do
@@ -465,7 +533,7 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "new action" do
-      should "work" do
+      should "render" do
         get_auth new_comment_path, @user
         assert_response :success
         assert_select "button[name=cancel]", false
@@ -592,6 +660,20 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           post_auth comments_path, @user, params: { comment: { post_id: @post.id, body: "blah", is_sticky: true }}
         end
         assert_response 403
+      end
+
+      should "rate limit new comments by experience" do
+        post_auth comments_path, @user, params: { comment: { post_id: @post.id, body: "blah" }}
+        assert_rate_limit("comments:create", per_minute: 0.5, burst: 2)
+
+        travel(25.hours)
+        post_auth comments_path, @user, params: { comment: { post_id: @post.id, body: "blah" }}
+        assert_rate_limit("comments:create", per_minute: 1, burst: 3)
+      end
+
+      should "rate limit invalid comments separately" do
+        post_auth comments_path, @user, params: { comment: { post_id: @post.id, body: "" }}
+        assert_rate_limit("comments:create:invalid", per_minute: 60, burst: 1)
       end
     end
 

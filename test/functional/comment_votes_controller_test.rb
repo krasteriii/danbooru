@@ -16,9 +16,23 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "as a user" do
-        should "render" do
+        should "not show other users' votes" do
           get_auth comment_votes_path, @user
+
           assert_response :success
+          assert_select "h1", text: "Comment Votes"
+          assert_select "tbody tr", count: 0
+        end
+
+        should "not show the text or creator of a deleted comment the user voted on" do
+          @comment.update!(body: "secret", is_deleted: true)
+          get_auth comment_votes_path, @voter
+
+          assert_response :success
+          assert_select "tbody tr", count: 1
+          assert_select "td.comment-column", text: "[deleted]"
+          assert_select "td.commenter-column", text: /\[deleted\]/
+          assert_select "td.commenter-column a[href='#{user_path(@user)}']", count: 0
         end
 
         should "render for a tooltip" do
@@ -32,6 +46,15 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "as a moderator" do
+        should "show who voted on each comment" do
+          get_auth comment_votes_path, create(:moderator_user)
+
+          assert_response :success
+          assert_select "td.voter-column a[href='#{user_path(@voter)}']", text: @voter.name
+          assert_select "td.voter-column a[href='#{user_path(@negative_vote.user)}']", text: @negative_vote.user.name
+          assert_select "td.commenter-column a[href='#{user_path(@user)}']", text: @user.name
+        end
+
         should "render for a tooltip" do
           get_auth comment_votes_path(comment_id: @comment.id, variant: "tooltip"), create(:mod_user)
           assert_response :success
@@ -51,9 +74,12 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "compact variant" do
-        should "render" do
+        should "list the votes and voters" do
           get_auth comment_votes_path(variant: "compact"), create(:moderator_user)
+
           assert_response :success
+          assert_select "tbody tr", count: 3
+          assert_select "#comment-vote-#{@vote.id} a", text: @voter.pretty_name
         end
       end
 
@@ -73,12 +99,16 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
 
       should "show the vote to the voter" do
         get_auth comment_vote_path(@comment_vote), @user, as: :json
+
         assert_response :success
+        assert_equal(@comment_vote.id, response.parsed_body["id"])
       end
 
       should "show the vote to moderators" do
         get_auth comment_vote_path(@comment_vote), create(:moderator_user), as: :json
+
         assert_response :success
+        assert_equal(@comment_vote.id, response.parsed_body["id"])
       end
 
       should "not show the vote to other users" do
@@ -119,11 +149,6 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
       should "not allow anonymous users to vote" do
         post comment_comment_votes_path(comment_id: @comment.id, score: "1"), xhr: true
         assert_response 403
-      end
-
-      should "allow Members to vote" do
-        post_auth comment_comment_votes_path(comment_id: @comment.id, score: "1"), @user, xhr: true
-        assert_response :success
       end
 
       should "create a upvote" do
@@ -231,6 +256,15 @@ class CommentVotesControllerTest < ActionDispatch::IntegrationTest
             assert_equal(1, @comment.reload.score)
           end
         end
+      end
+
+      should "rate limit votes by experience" do
+        post_auth comment_comment_votes_path(comment_id: @comment.id, score: 1), @user, xhr: true
+        assert_rate_limit("comment_votes:write", per_minute: 1, burst: 30)
+
+        travel(25.hours)
+        post_auth comment_comment_votes_path(comment_id: @comment.id, score: -1), @user, xhr: true
+        assert_rate_limit("comment_votes:write", per_minute: 8, burst: 60)
       end
     end
 

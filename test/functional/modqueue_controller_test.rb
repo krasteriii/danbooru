@@ -8,16 +8,19 @@ class ModqueueControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "index action" do
-      should "render" do
+      should "show pending posts" do
         create(:pending_post)
         get_auth modqueue_index_path, @admin
 
         assert_response :success
+        assert_select ".mod-queue-preview", count: 1
       end
 
       should "render for approvers" do
         get_auth modqueue_index_path, create(:approver)
+
         assert_response :success
+        assert_select "h1", text: "Moderation Queue"
       end
 
       should "not render for members" do
@@ -37,6 +40,72 @@ class ModqueueControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
         assert_select ".post-gallery", count: 0
         assert_select "a[title=Gallery]"
+      end
+
+      should "show disapproval messages, flags, appeals, and pools in list mode" do
+        approver = create(:approver)
+        pending_post = create(:pending_post)
+        flagged_post = create(:post)
+        appealed_post = create(:post, is_deleted: true)
+        create(:post_disapproval, post: pending_post, user: approver, reason: "disinterest", message: "bad [b]anatomy[/b]")
+        create(:post_disapproval, post: pending_post, reason: "disinterest", message: "")
+        create(:post_flag, post: flagged_post, reason: "duplicate image")
+        create(:post_appeal, post: appealed_post, reason: "good art")
+        as(approver) { create(:pool, name: "test_pool", post_ids: [pending_post.id]) }
+
+        get_auth modqueue_index_path(mode: "list"), @admin
+
+        assert_response :success
+        assert_select "#post_#{pending_post.id} .post-disapproval-reason", count: 1, text: /bad anatomy/
+        assert_select "#post_#{pending_post.id} .post-disapproval-reason strong", text: "anatomy"
+        assert_select "#post_#{pending_post.id}", text: /test pool/
+        assert_select "#post_#{flagged_post.id}", text: /duplicate image/
+        assert_select "#post_#{appealed_post.id}", text: /good art/
+      end
+
+      should "count the posts for each status, reason, rating, uploader, and tag in the sidebar" do
+        uploader = create(:user)
+        tag = create(:tag, name: "touhou", category: Tag.categories.copyright)
+        posts = create_list(:pending_post, 2, uploader: uploader, rating: "s", tag_string: "touhou")
+        create(:post_flag, post: create(:post, rating: "e"))
+        posts.each { |post| create(:post_disapproval, post: post, reason: "poor_quality") }
+
+        get_auth modqueue_index_path, @admin
+        assert_response :success
+
+        assert_select "#sidebar li", text: /status:pending\s+2/
+        assert_select "#sidebar li", text: /status:flagged\s+1/
+        assert_select "#sidebar li", text: /status:appealed\s+0/
+        assert_select "#sidebar li", text: /disapproved:poor_quality\s+2/
+        assert_select "#sidebar li", text: /rating:sensitive\s+2/
+        assert_select "#sidebar li", text: /rating:explicit\s+1/
+        assert_select "#sidebar li", text: /#{uploader.pretty_name}\s+2/
+        assert_select "#sidebar li", text: /#{tag.pretty_name}\s+2/
+      end
+
+      should "show problems with a post under its thumbnail" do
+        bad_post = create(:pending_post, source: "", tag_string: "bad_source")
+        create(:post_disapproval, post: bad_post, reason: "poor_quality")
+        good_post = create(:pending_post, source: "https://example.com")
+
+        get_auth modqueue_index_path, @admin
+        assert_response :success
+        assert_select "#post_#{bad_post.id} span", text: "Poor Quality: 1"
+        assert_select "#post_#{bad_post.id} span", text: "Bad Source"
+        assert_select "#post_#{bad_post.id} span", text: "No Source"
+        assert_select "#post_#{good_post.id} span", text: /Poor Quality|Bad Source|No Source/, count: 0
+      end
+
+      should "only show the names of disapprovers to users who can see them" do
+        disapproval = create(:post_disapproval, post: create(:pending_post), message: "bad anatomy")
+
+        get_auth modqueue_index_path(mode: "list"), create(:approver)
+        assert_response :success
+        assert_select ".post-disapproval-reason", text: /bad anatomy/
+        assert_select ".post-disapproval-reason a.user", count: 0
+
+        get_auth modqueue_index_path(mode: "list"), @admin
+        assert_select ".post-disapproval-reason a.user", text: disapproval.user.name
       end
 
       should "render in list mode when there are no posts" do
@@ -92,6 +161,7 @@ class ModqueueControllerTest < ActionDispatch::IntegrationTest
         get_auth modqueue_index_path, @admin, as: :json
 
         assert_response :success
+        assert_equal([true], response.parsed_body.pluck("is_pending").uniq)
       end
 
       should "support the only= URL param" do

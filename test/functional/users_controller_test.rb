@@ -22,9 +22,63 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         @uploader = create(:user, created_at: 2.weeks.ago)
       end
 
-      should "render" do
+      should "list the users" do
         get users_path
+
         assert_response :success
+        assert_select "td a", text: @other_user.pretty_name
+      end
+
+      should "label banned users" do
+        banned = create(:banned_user)
+        get users_path(search: { name: banned.name })
+
+        assert_response :success
+        assert_select "tbody tr", text: /Banned/
+      end
+
+      should "show moderators the IPs of lower-level users" do
+        @user.update!(last_ip_addr: "8.8.8.8")
+        @uploader.update!(last_ip_addr: "2600:1700::1234")
+        @other_mod = create(:moderator_user, last_ip_addr: "1.1.1.1")
+        get_auth users_path, @mod_user
+
+        assert_response :success
+        assert_select "tr[data-id='#{@user.id}'] td.ip-column a[href='#{user_events_path(search: { ip_addr: "8.8.8.0/24" })}']", text: "8.8.8.8"
+        assert_select "tr[data-id='#{@user.id}'] td.ip-column a[href='#{ip_address_path("8.8.8.8")}']"
+        assert_select "tr[data-id='#{@uploader.id}'] td.ip-column a[title='2600:1700::1234']", text: "2600:1700::/64"
+        assert_select "tr[data-id='#{@mod_user.id}'] td.ip-column a", text: "127.0.0.1"
+        assert_select "tr[data-id='#{@other_mod.id}'] td.ip-column a", count: 0
+      end
+
+      should "not show IPs or last seen times to regular users" do
+        @user.update!(last_ip_addr: "8.8.8.8")
+        get_auth users_path, @user
+
+        assert_response :success
+        assert_select "td.ip-column", count: 0
+        assert_select "td.last-seen-column", count: 0
+        assert_no_match(/8\.8\.8\.8/, response.body)
+      end
+
+      should "only link to actions the current user can take" do
+        get_auth users_path, @user
+        assert_response :success
+        assert_select "tr[data-id='#{@uploader.id}'] a[href='#{new_dmail_path(dmail: { to_id: @uploader.id })}']"
+        assert_select "tbody a", text: /Give Feedback/, count: 0
+        assert_select "tbody a", text: /Edit User/, count: 0
+        assert_select "tbody a", text: /Ban User/, count: 0
+
+        get_auth users_path, create(:gold_user)
+        assert_response :success
+        assert_select "tr[data-id='#{@uploader.id}'] a[href='#{new_user_feedback_path(user_feedback: { user_id: @uploader.id })}']", text: /Give Feedback/
+        assert_select "tbody a", text: /Ban User/, count: 0
+
+        get_auth users_path, @mod_user
+        assert_response :success
+        assert_select "tr[data-id='#{@uploader.id}'] a[href='#{edit_admin_user_path(@uploader)}']", text: /Edit User/
+        assert_select "tr[data-id='#{@uploader.id}'] a[href='#{new_ban_path(ban: { user_id: @uploader.id })}']", text: /Ban User/
+        assert_select "tr[data-id='#{@mod_user.id}'] a", text: /Ban User/, count: 0
       end
 
       should "render for a sitemap" do
@@ -158,30 +212,36 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
         should "return the users who previously used the name when nobody is currently it and when multiple people used the same name in the past" do
           name = SecureRandom.uuid.first(20)
-          create(:user_name_change_request, original_name: name)
-          create(:user_name_change_request, original_name: name)
+          user1 = create(:user_name_change_request, original_name: name).user
+          user2 = create(:user_name_change_request, original_name: name).user
 
-          get_auth users_path, @other_user, params: { name: name }
+          get_auth users_path(format: :json), @other_user, params: { name: name }
           assert_response :success
+          assert_equal([user2.id, user1.id], response.parsed_body.pluck("id"))
         end
 
         should "not redirect to a deleted user when given their past name" do
           @user.update!(name: "user_#{@user.id}", is_deleted: true)
 
           get_auth users_path, @other_user, params: { name: @user.name_before_last_save }
+
           assert_response :success
+          assert_select "#user-#{@user.id}", count: 0
         end
 
         should "not redirect to the user when logged out and when given one of their past names" do
           name_change = create(:user_name_change_request, user: @user)
 
           get users_path, params: { name: name_change.original_name }
+
           assert_response :success
+          assert_select "#user-#{@user.id}", count: 0
         end
 
         should "return an empty search when given a nonexistent name" do
           get users_path, params: { name: "nobody" }
           assert_response :success
+          assert_select "tbody tr", count: 0
         end
 
         context "for a user tooltip" do
@@ -209,6 +269,47 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search.with { [@uploader, @other_user, @mod_user, @user, User.system] }
       should respond_to_search(min_level: User::Levels::BUILDER).with { [@other_user, @mod_user, User.system] }
       should respond_to_search(name_matches: -> { @mod_user.name }).with { @mod_user }
+      should respond_to_search(max_level: User::Levels::MEMBER).with { [@uploader, @user] }
+
+      should "order users by the number of note edits" do
+        user1 = create(:user, note_update_count: 3, post_update_count: 10)
+        user2 = create(:user, note_update_count: 2, post_update_count: 20)
+        user3 = create(:user, note_update_count: 1, post_update_count: 30)
+
+        get users_path(search: { id: "#{user1.id},#{user2.id},#{user3.id}", order: "note_count" }), as: :json
+        assert_response :success
+        assert_equal([user1.id, user2.id, user3.id], response.parsed_body.pluck("id"))
+      end
+
+      should "search for banned users" do
+        banned_user = create(:ban).user
+
+        get users_path(search: { is_banned: true }), as: :json
+        assert_equal([banned_user.id], response.parsed_body.pluck("id"))
+
+        get users_path(search: { is_banned: false, max_level: User::Levels::MEMBER }), as: :json
+        assert_equal([@uploader.id, @user.id], response.parsed_body.pluck("id"))
+      end
+
+      should "search for users by their current and past names" do
+        renamed_user = create(:user, name: "new_name")
+        create(:user_name_change_request, user: renamed_user, original_name: "old_name", desired_name: "new_name")
+
+        get users_path(search: { any_name_matches: "new_name" }), as: :json
+        assert_equal([renamed_user.id], response.parsed_body.pluck("id"))
+
+        get_auth users_path(search: { any_name_matches: "old_name" }), @mod_user, as: :json
+        assert_equal([renamed_user.id], response.parsed_body.pluck("id"))
+      end
+
+      should "order users by name" do
+        user1 = create(:user, name: "order_a")
+        user3 = create(:user, name: "order_c")
+        user2 = create(:user, name: "order_b")
+
+        get users_path(search: { name_matches: "order_*", order: "name" }), as: :json
+        assert_equal([user1.id, user2.id, user3.id], response.parsed_body.pluck("id"))
+      end
 
       context "using includes" do
         setup do
@@ -269,15 +370,56 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
       end
     end
 
+    context "the user tooltip" do
+      should "show negative feedback when the user has no positive feedback" do
+        create(:user_feedback, user: @user, category: "negative")
+        get user_path(@user, variant: "tooltip")
+        assert_response :success
+        assert_select ".user-tooltip-badge-negative-feedback", text: "1"
+        assert_select ".user-tooltip-badge-positive-feedback", count: 0
+
+        create_list(:user_feedback, 2, user: @user, category: "positive")
+        get user_path(@user, variant: "tooltip")
+        assert_response :success
+        assert_select ".user-tooltip-badge-positive-feedback", text: "2"
+        assert_select ".user-tooltip-badge-negative-feedback", count: 0
+      end
+
+      should "link to the user's other names for users who can see them" do
+        name_change = create(:user_name_change_request, user: @user)
+        get_auth user_path(name_change.user, variant: "tooltip"), create(:moderator_user)
+
+        assert_response :success
+        assert_select "a[href='#{user_name_change_requests_path(search: { user_id: @user.id })}']", text: "1 other name"
+      end
+    end
+
     context "#deactivate action" do
       should "render /users/:id/deactivate for the current user" do
         get_auth deactivate_user_path(@user), @user, reauthenticate: true
+
         assert_response :success
+        assert_select "form[action='#{user_path(@user)}'] input[type=password]"
+      end
+
+      should "only mention private favorites to users who have them" do
+        get_auth deactivate_user_path(@user), @user, reauthenticate: true
+        assert_response :success
+        assert_select "li", text: "Delete your private favorites and upvotes.", count: 0
+
+        @user.update!(level: User::Levels::GOLD, enable_private_favorites: true)
+        get_auth deactivate_user_path(@user), @user, reauthenticate: true
+        assert_response :success
+        assert_select "li", text: "Delete your private favorites and upvotes."
       end
 
       should "render /users/:id/deactivate for a superadmin" do
         get_auth deactivate_user_path(@user), create(:superadmin), reauthenticate: true
+
         assert_response :success
+        assert_select "h1", text: "Deactivate Account: #{@user.pretty_name}"
+        assert_select "form[action='#{user_path(@user)}'] input[type=submit]"
+        assert_select "form[action='#{user_path(@user)}'] input[type=password]", count: 0
       end
 
       should "not render /users/:id/deactivate for a different user" do
@@ -287,7 +429,9 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
       should "render /users/deactivate for a logged-in user" do
         get_auth deactivate_users_path, @user, reauthenticate: true
+
         assert_response :success
+        assert_select "form[action='#{user_path(@user)}'] input[type=password]"
       end
 
       should "not render /users/deactivate for a logged-out user" do
@@ -419,7 +563,7 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "custom_style action" do
-      should "work" do
+      should "render" do
         @user.update!(custom_style: "span { color: red; }")
         get_auth custom_style_users_path(format: "css"), @user
         assert_response :success
@@ -460,6 +604,23 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_equal("no-store", response.headers["Cache-Control"])
       end
 
+      should "show who promoted the user" do
+        promoter = create(:moderator_user)
+        user = create(:contributor_user, inviter: promoter)
+        get user_path(user)
+
+        assert_response :success
+        assert_select ".user-statistics a[href='#{user_path(promoter)}']", text: promoter.name
+      end
+
+      should "show the ban reason of a banned user" do
+        ban = create(:ban, reason: "spamming")
+        get user_path(ban.user)
+
+        assert_response :success
+        assert_select ".user-statistics", text: /spamming\s+\(banned 7 days\)/
+      end
+
       should "ignore array and hash show_votes and save_data params" do
         cookies[:post_preview_show_votes] = "true"
 
@@ -485,6 +646,10 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
         assert_select ".user-tooltip-stat-value", text: "777", count: 0
         assert_select ".user-tooltip-stat-value", text: "?", count: 1
+
+        get_auth user_path(private_user), create(:gold_user)
+        assert_response :success
+        assert_select "a", text: "777", count: 0
 
         [private_user, create(:admin_user)].each do |user|
           get_auth user_path(private_user), user
@@ -541,6 +706,14 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_equal("1.2.3.4", response.parsed_body["last_ip_addr"])
       end
 
+      should "show mods their own last_ip_addr" do
+        mod = create(:mod_user)
+        get_auth user_path(mod), mod, as: :json
+
+        assert_response :success
+        assert_equal(mod.reload.last_ip_addr.to_s, response.parsed_body["last_ip_addr"])
+      end
+
       should "not show the last_ip_addr of a superadmin to admins" do
         superadmin = create(:superadmin_user, last_ip_addr: "1.2.3.4")
         get_auth user_path(superadmin), create(:admin_user), as: :json
@@ -569,6 +742,10 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         user = create(:user)
         create(:post_flag, creator: user)
 
+        get user_path(user), as: :json
+        assert_response :success
+        assert_equal(false, response.parsed_body.key?("flag_count"))
+
         get_auth user_path(user), user, as: :json
         assert_response :success
         assert_equal(1, response.parsed_body["flag_count"])
@@ -581,10 +758,6 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
         assert_equal(false, response.parsed_body.key?("flag_count"))
         assert_equal(0, response.parsed_body["appeal_count"])
-
-        get user_path(user), as: :json
-        assert_response :success
-        assert_equal(false, response.parsed_body.key?("flag_count"))
 
         get_auth user_path(user, only: "id,flag_count"), create(:user), as: :json
         assert_response :success
@@ -600,6 +773,28 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_nil(response.parsed_body["last_logged_in_at"])
         assert_nil(response.parsed_body["last_ip_addr"])
         assert_nil(response.parsed_body["totp_secret"])
+      end
+
+      should "not count deleted feedback" do
+        create(:user_feedback, user: @user, category: "negative")
+        create(:user_feedback, user: @user, category: "negative", is_deleted: true)
+
+        get user_path(@user), as: :json
+
+        assert_response :success
+        assert_equal(1, response.parsed_body["negative_feedback_count"])
+      end
+
+      should "count private favorite groups only for the user themselves" do
+        user = create(:gold_user)
+        create(:favorite_group, creator: user, is_public: true)
+        create(:favorite_group, creator: user, is_public: false)
+
+        get user_path(user), as: :json
+        assert_equal(1, response.parsed_body["favorite_group_count"])
+
+        get_auth user_path(user), user, as: :json
+        assert_equal(2, response.parsed_body["favorite_group_count"])
       end
 
       should "show only the amount of visible commented posts to a normal user" do
@@ -691,25 +886,34 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           get user_path(@member, variant: "tooltip"), headers: { "Accept" => "*/*" }, xhr: true
 
           assert_response :success
+          assert_select ".user-tooltip-name", text: @member.pretty_name
+          assert_select "#page", count: 0
         end
 
         should "render for a banned user" do
           get_auth user_path(@banned, variant: "tooltip"), @user
 
           assert_response :success
+          assert_select ".user-tooltip-badge-banned", text: "Banned"
         end
 
         should "render for a member" do
           get_auth user_path(@member, variant: "tooltip"), @user
           assert_response :success
+          assert_select ".user-tooltip-badge-member", text: "Member"
+          assert_select ".user-tooltip-badge-positive-feedback", text: "1"
+          assert_select "a[href='#{edit_admin_user_path(@member)}']", count: 0
 
           get_auth user_path(@member, variant: "tooltip"), @admin
           assert_response :success
+          assert_select "a[href='#{edit_admin_user_path(@member)}']", text: "Edit User"
         end
 
         should "render for an admin" do
           get_auth user_path(@admin, variant: "tooltip"), @user
+
           assert_response :success
+          assert_select ".user-tooltip-badge-admin", text: "Admin"
         end
       end
     end
@@ -742,14 +946,21 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
       should "return success for anonymous api calls" do
         get profile_path(format: :json)
+
         assert_response :success
+        assert_nil(response.parsed_body["id"])
+        assert_equal(User::Levels::ANONYMOUS, response.parsed_body["level"])
       end
     end
 
     context "new action" do
-      should "render" do
+      should "show the signup form" do
         get new_user_path
+
         assert_response :success
+        assert_select "input[name='user[name]']"
+        assert_select "input[type=password][name='user[password]']"
+        assert_select "input[type=password][name='user[password_confirmation]']"
       end
 
       should "show a message instead of the signup form when signups are disabled" do
@@ -1096,9 +1307,34 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
         end
 
+        should "not mark accounts registered from an IP that another account used days ago as restricted" do
+          self.remote_addr = @valid_ip
+
+          create(:user, last_logged_in_at: 2.days.ago, last_ip_addr: @valid_ip)
+          create(:user_event, created_at: 2.days.ago, category: :login, ip_addr: @valid_ip)
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+
+          assert_redirected_to User.last
+          assert_equal(true, User.last.is_member?)
+          assert_equal(false, User.last.requires_verification)
+        end
+
+        should "not mark accounts registered after a failed login to another account as restricted" do
+          self.remote_addr = @valid_ip
+
+          get new_user_path # create a session
+          create(:user_event, category: :failed_login, session_id: session[:session_id])
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
+
+          assert_redirected_to User.last
+          assert_equal(true, User.last.is_member?)
+          assert_equal(false, User.last.requires_verification)
+        end
+
         should "not mark users signing up from localhost as restricted" do
           self.remote_addr = "127.0.0.1"
 
+          create(:user, last_logged_in_at: 1.hour.ago, last_ip_addr: "127.0.0.1")
           post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
 
           assert_redirected_to User.last
@@ -1192,6 +1428,9 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         get_auth promote_user_path(@user), create(:moderator_user), reauthenticate: true
 
         assert_response :success
+        assert_select "option[value='#{User::Levels::BUILDER}']"
+        assert_select "option[value='#{User::Levels::MEMBER}']", count: 0
+        assert_select "option[value='#{User::Levels::MODERATOR}']", count: 0
       end
 
       should "not offer the superadmin level to the owner" do
@@ -1220,6 +1459,8 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         get_auth demote_user_path(@user), create(:moderator_user), reauthenticate: true
 
         assert_response :success
+        assert_select "option[value='#{User::Levels::RESTRICTED}']"
+        assert_select "option[value='#{User::Levels::MEMBER}']", count: 0
       end
 
       should "not work for a regular user" do

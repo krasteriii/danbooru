@@ -10,7 +10,9 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
     context "new action" do
       should "be viewable by admins" do
         get_auth new_site_credential_path, @admin, reauthenticate: true
+
         assert_response :success
+        assert_select "select[name='site_credential[site]'] option", text: "Pixiv"
       end
 
       should "not be viewable by non-admins" do
@@ -87,6 +89,70 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("no-store", response.headers["Cache-Control"])
       end
 
+      should "show the status of each credential" do
+        create(:site_credential, is_enabled: false, status: :invalid)
+        get_auth site_credentials_path, @admin, reauthenticate: true
+
+        assert_response :success
+        assert_select ".chip-green", text: "Enabled", count: 1
+        assert_select ".chip-red", text: "Disabled", count: 1
+        assert_select ".chip-red", text: "Invalid", count: 1
+      end
+
+      should "show whether each credential works" do
+        create(:site_credential, status: :valid)
+        create(:site_credential, status: :rate_limited)
+        get_auth site_credentials_path, @admin, reauthenticate: true
+
+        assert_response :success
+        assert_select ".chip-green", text: "Valid", count: 1
+        assert_select ".chip-red", text: "Rate limited", count: 1
+        assert_select ".chip-yellow", text: "Unknown", count: 1
+      end
+
+      should "show the values, metadata, and usage of a credential" do
+        travel_to(Time.zone.parse("2026-06-15 12:00:00"))
+        @site_credential.update!(metadata: { "account" => { "user_name" => "bob" }}, usage_count: 1234, error_count: 56, last_used_at: 2.hours.ago, last_error_at: 3.days.ago)
+        get_auth site_credentials_path, @admin, reauthenticate: true
+
+        assert_response :success
+        assert_select "td.credential-column", text: /Phpsessid\s+foo/
+        assert_select "td.metadata-column", text: /User Name\s+bob/
+        assert_select "td.status-column", text: /Last Used\s+about 2 hours ago\s+Last Error\s+3 days ago\s+Uses\s+1234\s+Errors\s+56/
+      end
+
+      should "not show when a credential was last used if it's unused" do
+        get_auth site_credentials_path, @admin, reauthenticate: true
+
+        assert_response :success
+        assert_select "td.status-column", text: /\A\s*Uses\s+0\s+Errors\s+0\s*\z/
+      end
+
+      should "only show the delete button for credentials the user can delete" do
+        personal_credential = create(:site_credential, creator: @admin, is_public: false)
+
+        get_auth site_credentials_path, @admin, reauthenticate: true
+        assert_response :success
+        assert_select ".chip-blue", text: "Personal", count: 1
+        assert_select "a[data-method=delete]", count: 1
+        assert_select "a[data-method=delete][href='#{site_credential_path(personal_credential)}']"
+
+        get_auth site_credentials_path, create(:superadmin_user), reauthenticate: true
+        assert_response :success
+        assert_select ".chip-blue", text: "Personal", count: 0
+        assert_select "a[data-method=delete]", count: 1
+        assert_select "a[data-method=delete][href='#{site_credential_path(@site_credential)}']"
+      end
+
+      should "show a button to enable or disable each credential" do
+        disabled_credential = create(:site_credential, is_enabled: false)
+        get_auth site_credentials_path, @admin, reauthenticate: true
+
+        assert_response :success
+        assert_select "a[href='#{site_credential_path(@site_credential)}'][data-params='site_credential[is_enabled]=false']", text: "Disable"
+        assert_select "a[href='#{site_credential_path(disabled_credential)}'][data-params='site_credential[is_enabled]=true']", text: "Enable"
+      end
+
       should "show the site name for credentials of sites that no longer exist" do
         @site_credential.update_columns(site: 12_345)
         get_auth site_credentials_path, @admin, reauthenticate: true
@@ -116,6 +182,14 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
       should "not be viewable by non-admins" do
         get_auth site_credentials_path, @member, reauthenticate: true
         assert_response 403
+      end
+
+      should "show the user their own personal credentials" do
+        personal_credential = create(:site_credential, creator: @admin, is_public: false)
+        get_auth site_credentials_path, @admin, as: :json, reauthenticate: true
+
+        assert_response :success
+        assert_equal([personal_credential.id, @site_credential.id], response.parsed_body.pluck("id"))
       end
 
       should "not show personal credentials belonging to other admins" do
@@ -150,6 +224,14 @@ class SiteCredentialsControllerTest < ActionDispatch::IntegrationTest
         get_auth site_credential_path(@site_credential), @member, reauthenticate: true
 
         assert_response 403
+      end
+
+      should "show the user their own personal credential" do
+        @site_credential = create(:site_credential, creator: @admin, is_public: false)
+        get_auth site_credential_path(@site_credential), @admin, as: :json, reauthenticate: true
+
+        assert_response :success
+        assert_equal(@site_credential.id, response.parsed_body["id"])
       end
 
       should "not show personal credentials belonging to other admins" do

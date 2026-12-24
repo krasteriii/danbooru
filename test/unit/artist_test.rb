@@ -86,6 +86,12 @@ class ArtistTest < ActiveSupport::TestCase
       assert_equal(false, @artist.urls[0].is_active?)
     end
 
+    should_when_fixed "not allow duplicate Twitter urls that only differ in case (#5467)" do
+      artist = create(:artist, url_string: "https://twitter.com/Imomoka_potato\nhttps://twitter.com/imomoka_potato")
+
+      assert_equal(1, artist.urls.count)
+    end
+
     should "allow deactivating a url" do
       @artist = create(:artist, name: "blah", url_string: "http://monet.com")
       @artist.update(url_string: "-http://monet.com")
@@ -303,6 +309,14 @@ class ArtistTest < ActiveSupport::TestCase
 
     should "not return duplicates if too many artists found" do
       create_list(:artist, 5, url_string: "https://www.example.com")
+      assert_artist_not_found("https://www.example.com/image.jpg")
+    end
+
+    should "ignore a URL that matches four artists, but not three" do
+      create_list(:artist, 3, url_string: "https://www.example.com")
+      assert_equal(3, Artist.search({ url_matches: "https://www.example.com/image.jpg" }, current_user: User.anonymous).count)
+
+      create(:artist, url_string: "https://www.example.com")
       assert_artist_not_found("https://www.example.com/image.jpg")
     end
 

@@ -40,6 +40,25 @@ class FavoriteGroupTest < ActiveSupport::TestCase
       assert_search_equals(@f2, name_contains: "Yuru_Yuri_-_\\\\Akarin!!//")
       assert_search_equals(@f2, name_matches: "Yuru_Yuri_-_\\\\Akarin!!//")
     end
+
+    should "treat an asterisk in name_contains as a wildcard" do
+      favgroup = create(:favorite_group, name: "Test Group")
+
+      assert_search_equals(favgroup, name_contains: "test*")
+      assert_search_equals([], name_contains: "*test")
+    end
+
+    should "sort by the given order" do
+      @fav_group.update!(name: "b", post_ids: [create(:post).id])
+      favgroup2 = create(:favorite_group, name: "a")
+      favgroup3 = create(:favorite_group, name: "c", post_ids: [create(:post).id, create(:post).id])
+      favgroup2.update_columns(updated_at: 1.day.from_now) # rubocop:disable Rails/SkipsModelValidations
+
+      assert_search_equals([favgroup2, @fav_group, favgroup3], order: "name")
+      assert_search_equals([favgroup3, favgroup2, @fav_group], order: "created_at")
+      assert_search_equals([favgroup2, favgroup3, @fav_group], order: "updated_at")
+      assert_search_equals([favgroup3, @fav_group, favgroup2], order: "post_count")
+    end
   end
 
   context "expunging a post" do
@@ -89,15 +108,16 @@ class FavoriteGroupTest < ActiveSupport::TestCase
     should normalize_attribute(:name).from(" _A\t\r\n\u3000_\nB_ ").to("A_B")
     should normalize_attribute(:name).from("pokémon".unicode_normalize(:nfd)).to("pokémon".unicode_normalize(:nfc))
 
-    should_not allow_value("foo,bar").for(:name)
-    should_not allow_value("foo*bar").for(:name)
-    should_not allow_value("123").for(:name)
+    should_not allow_value("foo,bar").for(:name).with_message("cannot contain commas")
+    should_not allow_value("foo*bar").for(:name).with_message("cannot contain asterisks")
+    should_not allow_value("123").for(:name).with_message("cannot contain only digits")
     should_not allow_value("_").for(:name)
-    should_not allow_value("any").for(:name)
-    should_not allow_value("none").for(:name)
+    should_not allow_value("any").for(:name).with_message("cannot be 'any'")
+    should_not allow_value("none").for(:name).with_message("cannot be 'none'")
     should_not allow_value("").for(:name)
     should_not allow_value("   ").for(:name)
     should_not allow_value("\u200B").for(:name)
+    should_not allow_value("foo\u0001bar").for(:name).with_message("cannot contain non-printable characters")
     should_not allow_value("x" * 171).for(:name)
 
     should "not allow the same user to reuse a name, ignoring case" do
@@ -125,6 +145,15 @@ class FavoriteGroupTest < ActiveSupport::TestCase
 
       assert_equal(false, favgroup.valid?)
       assert_equal(["You can only keep up to 1 favorite groups. Upgrade your account to create more."], favgroup.errors.full_messages)
+    end
+
+    should "not suggest an upgrade to users who already have a Gold account" do
+      gold_user = create(:gold_user)
+      create(:favorite_group, creator: gold_user)
+      favgroup = build(:favorite_group, creator: gold_user)
+      favgroup.valid?
+
+      assert_equal(["You can only keep up to 1 favorite groups."], favgroup.errors.full_messages)
     end
 
     should "allow editing favgroups when the creator is at the limit" do

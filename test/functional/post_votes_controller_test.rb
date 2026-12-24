@@ -16,12 +16,36 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
 
       should "render" do
         get post_votes_path
+
         assert_response :success
+        assert_select "h1", text: "Post Votes"
       end
 
       should "render for a compact view" do
         get post_votes_path(variant: "compact")
+
         assert_response :success
+        assert_select "h1", count: 0
+        assert_select "input[name='search[user_name]']"
+      end
+
+      should "show public upvotes to anonymous users" do
+        vote = create(:post_vote, score: 1)
+        get post_votes_path
+
+        assert_response :success
+        assert_select "tbody tr", count: 1
+        assert_select "td.voter-column a[href='#{user_path(vote.user)}']", text: vote.user.name
+      end
+
+      should "show the voters of private and removed votes to admins in the compact view" do
+        @downvote.update!(is_deleted: true)
+        get_auth post_votes_path(variant: "compact"), create(:admin_user)
+
+        assert_response :success
+        assert_select "td.voter-column a[href='#{user_path(@user)}']", text: @user.name, count: 2
+        assert_select "td.score-column", text: /-1\s+\(deleted\)/
+        assert_select "a[data-method=delete]", text: "Remove", count: 1
       end
 
       should "render for a tooltip" do
@@ -44,6 +68,14 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
           get_auth post_votes_path(search: { user_name: @user.name }), @user
           assert_response :success
           assert_select "tbody tr", 2
+        end
+
+        should "not show the user their removed votes" do
+          @downvote.update!(is_deleted: true)
+
+          get_auth post_votes_path, @user, as: :json
+          assert_response :success
+          assert_equal([@upvote.id], response.parsed_body.pluck("id"))
         end
 
         should "not show private upvotes to other users" do
@@ -117,7 +149,10 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
 
         should "show the vote to admins" do
           get_auth post_vote_path(@post_vote), create(:admin_user), as: :json
+
           assert_response :success
+          assert_equal(@post_vote.id, response.parsed_body["id"])
+          assert_equal(@user.id, response.parsed_body["user_id"])
         end
       end
 
@@ -346,6 +381,21 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, vote.reload.is_deleted?)
         end
       end
+
+      should "rate limit upvotes and downvotes by experience" do
+        post_auth post_post_votes_path(post_id: @post.id, score: 1), @user, xhr: true
+        assert_rate_limit("post_votes:write", per_minute: 8, burst: 10)
+
+        post_auth post_post_votes_path(post_id: @post.id, score: -1), @user, xhr: true
+        assert_rate_limit("post_votes:write", per_minute: 1, burst: 5)
+
+        travel(25.hours)
+        post_auth post_post_votes_path(post_id: @post.id, score: 1), @user, xhr: true
+        assert_rate_limit("post_votes:write", per_minute: 60, burst: 20)
+
+        post_auth post_post_votes_path(post_id: @post.id, score: -1), @user, xhr: true
+        assert_rate_limit("post_votes:write", per_minute: 30, burst: 20)
+      end
     end
 
     context "destroy action" do
@@ -361,6 +411,15 @@ class PostVotesControllerTest < ActionDispatch::IntegrationTest
         assert_equal(0, @post.up_score)
         assert_equal(0, @post.votes.active.count)
         assert_equal(true, @vote.reload.is_deleted?)
+      end
+
+      should "not leave a mod action when admins remove their own votes" do
+        vote = create(:post_vote, post: @post, user: create(:admin_user))
+        delete_auth post_vote_path(vote), vote.user, xhr: true
+
+        assert_response :success
+        assert_equal(true, vote.reload.is_deleted?)
+        assert_equal(0, ModAction.post_vote_delete.count)
       end
 
       should "not allow regular users to remove votes by other users" do

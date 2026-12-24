@@ -29,6 +29,18 @@ class EmailsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#email-address-#{@mod1.email_address.id}", count: 1
         assert_select "#email-address-#{@mod2.email_address.id}", count: 0
       end
+
+      should "search for disposable email addresses" do
+        @user.email_address.update!(address: "user@gmail.com")
+        @other_user.email_address.update!(address: "user@mailinator.com")
+        ids = [@user.email_address.id, @other_user.email_address.id].join(",")
+
+        get_auth emails_path, create(:moderator_user), params: { search: { id: ids, is_restricted: "true" }}, as: :json
+        assert_equal(["user@mailinator.com"], response.parsed_body.pluck("address"))
+
+        get_auth emails_path, create(:moderator_user), params: { search: { id: ids, is_restricted: "false" }}, as: :json
+        assert_equal(["user@gmail.com"], response.parsed_body.pluck("address"))
+      end
     end
 
     context "#show" do
@@ -44,8 +56,22 @@ class EmailsControllerTest < ActionDispatch::IntegrationTest
         assert_response 404
       end
 
+      should "show an email address by its ID" do
+        get_auth email_path(@user.email_address), @user, as: :json
+        assert_response :success
+        assert_equal("bob@ogres.net", response.parsed_body["address"])
+
+        get_auth email_path(@user.email_address), @other_user, as: :json
+        assert_response 403
+      end
+
       should "not show email addresses to other users" do
         get_auth user_email_path(@user), @other_user, as: :json
+        assert_response 403
+      end
+
+      should "not show email addresses to higher-level users below moderator level" do
+        get_auth user_email_path(@user), create(:contributor_user), as: :json
         assert_response 403
       end
 
@@ -118,9 +144,11 @@ class EmailsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "for a restricted user" do
-        should "render" do
+        should "explain why the account is restricted" do
           get_auth edit_user_email_path(@restricted_user), @restricted_user, reauthenticate: true
+
           assert_response :success
+          assert_select "p", text: /Your account is restricted because you signed up from a proxy or VPN/
         end
 
         context "who was recently promoted from Restricted by verifying their email" do
@@ -168,9 +196,12 @@ class EmailsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "for an admin editing another user's email address" do
-        should "render" do
+        should "warn the admin about changing someone else's email address" do
           get_auth edit_user_email_path(create(:approver_user)), create(:admin_user), reauthenticate: true
+
           assert_response :success
+          assert_select "h1", text: /Change Email: /
+          assert_select "p", text: /Don't change someone's email address unless/
         end
       end
 
@@ -423,6 +454,14 @@ class EmailsControllerTest < ActionDispatch::IntegrationTest
           assert_redirected_to(settings_path)
           assert_equal("new@danbooru.donmai.us", @restricted_user.reload.email_address.address)
         end
+      end
+
+      should "let admins change other users' email addresses faster than users can change their own" do
+        put_auth user_email_path(@user), @user, params: { email_address: { address: "abc@ogres.net" }}, reauthenticate: true
+        assert_rate_limit("emails:update", per_minute: 0.1, burst: 3)
+
+        put_auth user_email_path(@user), create(:admin_user), params: { email_address: { address: "xyz@ogres.net" }}, reauthenticate: true
+        assert_rate_limit("emails:update", per_minute: 0.2, burst: 5)
       end
     end
 

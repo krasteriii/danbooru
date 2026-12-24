@@ -56,7 +56,7 @@ class PostDisapprovalsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "create action" do
-      should "render" do
+      should "create a disapproval" do
         assert_difference("PostDisapproval.count", 1) do
           post_auth post_disapprovals_path, @approver, params: { post_disapproval: { post_id: @post.id, reason: "breaks_rules" }, format: "js" }
           assert_response :success
@@ -116,9 +116,12 @@ class PostDisapprovalsControllerTest < ActionDispatch::IntegrationTest
         @unrelated_disapproval = create(:post_disapproval, message: "bad")
       end
 
-      should "render" do
+      should "list the disapprovals" do
         get post_disapprovals_path
+
         assert_response :success
+        assert_select "tbody tr", count: 3
+        assert_select "#post-disapproval-#{@unrelated_disapproval.id} td", text: /bad/
       end
 
       should "render the post link as dtext so it has a tooltip" do
@@ -129,6 +132,13 @@ class PostDisapprovalsControllerTest < ActionDispatch::IntegrationTest
 
       should respond_to_search.with { [@unrelated_disapproval, @user_disapproval, @post_disapproval] }
       should respond_to_search(message: "bad").with { @unrelated_disapproval }
+
+      should "order disapprovals by post" do
+        @post_disapproval.update!(post: create(:pending_post))
+
+        get post_disapprovals_path(search: { order: "post_id" }), as: :json
+        assert_equal([@post_disapproval.id, @unrelated_disapproval.id, @user_disapproval.id], response.parsed_body.pluck("id"))
+      end
 
       context "using includes" do
         should respond_to_search(post_tags_match: "touhou").with { @post_disapproval }
@@ -171,6 +181,7 @@ class PostDisapprovalsControllerTest < ActionDispatch::IntegrationTest
 
       context "when a non-mod searches by disapprover name" do
         should respond_to_search(user_name: -> { @approver.name }).with { [] }
+        should respond_to_search(user_name: -> { @approver.name }).as_user { create(:approver) }.with { [] }
       end
 
       context "when a mod searches by disapprover name" do
@@ -209,6 +220,8 @@ class PostDisapprovalsControllerTest < ActionDispatch::IntegrationTest
         get post_disapproval_path(@disapproval), as: :json
 
         assert_response :success
+        assert_equal(@disapproval.id, response.parsed_body["id"])
+        assert_equal(@disapproval.reason, response.parsed_body["reason"])
       end
     end
 

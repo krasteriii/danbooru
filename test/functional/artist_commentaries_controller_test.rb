@@ -15,9 +15,18 @@ class ArtistCommentariesControllerTest < ActionDispatch::IntegrationTest
         @deleted_commentary = create(:artist_commentary, original_title: "", original_description: "", translated_title: "", translated_description: "")
       end
 
-      should "render" do
+      should "list the commentaries" do
         get artist_commentaries_path
+
         assert_response :success
+        assert_select "#artist-commentary-#{@commentary.id}", text: /ot1/
+      end
+
+      should_when_fixed "find text enclosed in angle brackets with search[text_matches] (#7262)" do
+        commentary = create(:artist_commentary, original_title: "<Citrussian Moon>")
+        get artist_commentaries_path, params: { search: { text_matches: "Citrussian" }}, as: :json
+
+        assert_equal([commentary.id], response.parsed_body.pluck("id"))
       end
 
       should "return 422 for a text_matches param that isn't a string" do
@@ -48,6 +57,25 @@ class ArtistCommentariesControllerTest < ActionDispatch::IntegrationTest
 
       should respond_to_search.with { [@deleted_commentary, @other_commentary, @commentary] }
       should respond_to_search(text_matches: "ot1").with { @commentary }
+      should "order commentaries by post" do
+        @commentary.update!(post: create(:post))
+
+        get artist_commentaries_path(search: { order: "post_id" }), as: :json
+        assert_equal([@commentary.id, @deleted_commentary.id, @other_commentary.id], response.parsed_body.pluck("id"))
+
+        get artist_commentaries_path(search: { order: "post_id_asc" }), as: :json
+        assert_equal([@other_commentary.id, @deleted_commentary.id, @commentary.id], response.parsed_body.pluck("id"))
+      end
+
+      should "order commentaries by when they were updated" do
+        @commentary.update!(updated_at: 1.hour.from_now)
+
+        get artist_commentaries_path(search: { order: "updated_at" }), as: :json
+        assert_equal([@commentary.id, @deleted_commentary.id, @other_commentary.id], response.parsed_body.pluck("id"))
+
+        get artist_commentaries_path(search: { order: "updated_at_asc" }), as: :json
+        assert_equal([@other_commentary.id, @deleted_commentary.id, @commentary.id], response.parsed_body.pluck("id"))
+      end
       should respond_to_search(original_present: "true").with { [@other_commentary, @commentary] }
       should respond_to_search(translated_present: "true").with { @commentary }
       should respond_to_search(is_deleted: "yes").with { @deleted_commentary }
@@ -164,6 +192,14 @@ class ArtistCommentariesControllerTest < ActionDispatch::IntegrationTest
         assert_equal(1, Tag.find_by_name("zzzz").post_count)
       end
 
+      should_when_fixed "not create an empty commentary (#4852)" do
+        post = as(@user) { create(:post) }
+        commentary_params = { post_id: post.id, original_title: "", original_description: "", translated_title: "", translated_description: "" }
+        put_auth create_or_update_artist_commentaries_path(format: "js"), @user, params: { artist_commentary: commentary_params }
+
+        assert_nil(post.reload.artist_commentary)
+      end
+
       should "show an error if the commentary is invalid" do
         put_auth create_or_update_artist_commentaries_path(format: "js"), @user, params: { artist_commentary: { post_id: @commentary.post_id, original_title: "x" * 601 }}
 
@@ -201,10 +237,29 @@ class ArtistCommentariesControllerTest < ActionDispatch::IntegrationTest
 
         assert_response :success
       end
+
+      should "rate limit commentaries on different posts by level and experience" do
+        member = create(:user)
+
+        put_auth create_or_update_post_artist_commentary_path(create(:post)), create(:builder_user), params: { artist_commentary: { original_title: "foo" }}
+        assert_rate_limit("artist_commentaries:write", per_minute: 24, burst: 60)
+
+        put_auth create_or_update_post_artist_commentary_path(create(:post)), member, params: { artist_commentary: { original_title: "foo" }}
+        assert_rate_limit("artist_commentaries:write", per_minute: 1, burst: 20)
+
+        travel(25.hours)
+        put_auth create_or_update_post_artist_commentary_path(create(:post)), member, params: { artist_commentary: { original_title: "foo" }}
+        assert_rate_limit("artist_commentaries:write", per_minute: 4, burst: 30)
+      end
+
+      should "rate limit invalid commentaries separately" do
+        put_auth create_or_update_post_artist_commentary_path(create(:post)), @user, params: { artist_commentary: { original_title: "x" * 601 }}
+        assert_rate_limit("artist_commentaries:write:invalid", per_minute: 60, burst: 1)
+      end
     end
 
     context "revert action" do
-      should "work" do
+      should "restore the commentary of the given version" do
         original_title = @commentary.original_title
         @commentary.update(original_title: "foo")
         @commentary.reload

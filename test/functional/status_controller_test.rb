@@ -4,25 +4,31 @@ class StatusControllerTest < ActionDispatch::IntegrationTest
   context "The status controller" do
     should "work for a html response" do
       get status_path
+
       assert_response :success
+      assert_select "h1", text: "Status"
     end
 
     should "work for a json response" do
       get status_path(format: :json)
+
       assert_response :success
+      assert_equal("test", response.parsed_body.dig("instance", "rails_environment"))
     end
 
     should "work for an xml response" do
       get status_path(format: :xml)
-      assert_response :success
-    end
 
-    should "work for a header containing UTF-8 characters" do
-      get status_path, headers: { "User-Agent": "Portimão".dup.force_encoding("ASCII-8BIT") }
       assert_response :success
+      assert_equal("test", response.parsed_body.at("instance rails-environment").text)
     end
 
     should "work for a header containing invalid UTF-8 characters" do
+      get status_path(format: :json), headers: { "User-Agent": "Portim\xE3o".dup.force_encoding("ASCII-8BIT") }
+
+      assert_response :success
+      assert_equal("Portim\uFFFDo", response.parsed_body.dig("headers", "User-Agent"))
+
       get status_path, headers: { "User-Agent": "Portim\xE3o".dup.force_encoding("ASCII-8BIT") }
       assert_response :success
     end
@@ -33,6 +39,41 @@ class StatusControllerTest < ActionDispatch::IntegrationTest
 
       assert_response :success
       assert_equal("2026-12-01T12:34:56.000Z", response.parsed_body.dig("version", "docker_image_build_date"))
+    end
+
+    should "link to the commit that's running" do
+      Rails.application.config.x.stubs(:git_hash).returns("0123456789abcdef0123456789abcdef01234567")
+      Rails.application.config.x.stubs(:git_date).returns(2.days.ago)
+      get status_path
+
+      assert_response :success
+      assert_select "summary a[href='#{Danbooru.config.source_code_url}/commits/0123456789abcdef0123456789abcdef01234567']", text: "0123456"
+      assert_select "summary", text: /updated 2 days ago/
+    end
+
+    should "leave out the build date when it isn't known" do
+      Rails.application.config.x.stubs(:git_hash).returns("0123456789abcdef0123456789abcdef01234567")
+      Rails.application.config.x.stubs(:git_date).returns(nil)
+      get status_path
+
+      assert_response :success
+      assert_select "summary", text: /\A\s*Version:\s+0123456\s*\z/
+    end
+
+    should "show the version as unknown when it isn't known" do
+      Rails.application.config.x.stubs(:git_hash).returns(nil)
+      get status_path
+
+      assert_response :success
+      assert_select "summary", text: /\A\s*Version:\s+Unknown\s*\z/
+    end
+
+    should "show an error when a required program isn't installed" do
+      ServerStatus.any_instance.stubs(:exiftool_installed?).returns(false)
+      get status_path
+
+      assert_response :success
+      assert_select "h2", text: /Instance\s+ExifTool not installed/
     end
 
     should "not show the headers added by the proxies" do
@@ -71,6 +112,30 @@ class StatusControllerTest < ActionDispatch::IntegrationTest
       without_database do
         get status_path
         assert_response :success
+      end
+    end
+
+    context "when Redis is up" do
+      setup do
+        ServerStatus.any_instance.stubs(:redis_info).returns({ "redis_version" => "7.4.1", "loading" => "0", "used_memory_rss_human" => "12.34M" })
+      end
+
+      should "only show regular users the memory used" do
+        get_auth status_path, create(:user)
+
+        assert_response :success
+        assert_select "h2", text: /Redis\s+Ok/
+        assert_select "p", text: "12.34M memory used."
+        assert_no_match(/7\.4\.1/, response.body)
+      end
+
+      should "show superadmins the details" do
+        get_auth status_path, create(:superadmin_user)
+
+        assert_response :success
+        assert_select "h2", text: /Redis\s+Ok/
+        assert_select "details summary", text: "12.34M memory used."
+        assert_select "details td", text: "7.4.1"
       end
     end
 

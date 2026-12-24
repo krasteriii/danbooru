@@ -18,7 +18,9 @@ module Moderator
         context "confirm_move_favorites action" do
           should "render" do
             get_auth confirm_move_favorites_moderator_post_post_path(@post), @admin
+
             assert_response :success
+            assert_select "form[action='#{move_favorites_moderator_post_post_path(@post)}'] input[value=Submit]"
           end
         end
 
@@ -27,7 +29,7 @@ module Moderator
             @admin = create(:admin_user)
           end
 
-          should "render" do
+          should "move the favorites to the parent post" do
             as(@user) do
               @parent = create(:post)
               @child = create(:post, parent: @parent)
@@ -48,6 +50,18 @@ module Moderator
             end
           end
 
+          should_when_fixed "keep the order of each user's favorites (#2936)" do
+            parent = as(@user) { create(:post) }
+            child = as(@user) { create(:post, parent: parent) }
+            other_post = as(@user) { create(:post) }
+            create(:favorite, post: child, user: @user)
+            create(:favorite, post: other_post, user: @user)
+
+            post_auth move_favorites_moderator_post_post_path(child), @admin, params: { commit: "Submit" }
+
+            assert_equal([other_post.id, parent.id], @user.favorites.order(id: :desc).pluck(:post_id))
+          end
+
           should "not allow banned approvers to move favorites" do
             as(@user) do
               @parent = create(:post)
@@ -61,6 +75,15 @@ module Moderator
 
             assert_response 403
             assert_equal([], @parent.reload.favorites.to_a)
+          end
+
+          should "not move the favorites of a post without a parent" do
+            create(:favorite, post: @post)
+
+            post_auth move_favorites_moderator_post_post_path(@post), @admin, params: { commit: "Submit" }
+
+            assert_response 403
+            assert_equal(1, @post.reload.favorites.count)
           end
 
           should "not allow members to move favorites" do
@@ -79,7 +102,7 @@ module Moderator
         end
 
         context "expunge action" do
-          should "render" do
+          should "expunge the post in a background job" do
             post_auth expunge_moderator_post_post_path(@post), @admin, params: { format: "js" }
 
             assert_response :success
@@ -110,7 +133,7 @@ module Moderator
         end
 
         context "ban action" do
-          should "render" do
+          should "ban the post" do
             post_auth ban_moderator_post_post_path(@post), @admin
 
             assert_redirected_to @post
@@ -134,7 +157,7 @@ module Moderator
         end
 
         context "unban action" do
-          should "render" do
+          should "unban the post" do
             @post.ban!(@admin)
             post_auth unban_moderator_post_post_path(@post), @admin
 

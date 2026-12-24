@@ -31,12 +31,17 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
     context "new action" do
       should "render" do
         get_auth new_upload_path, @user
+
         assert_response :success
+        assert_select ".file-upload-component input[type=file]"
+        assert_select ".file-upload-component input[name='upload[source]']"
       end
 
       should "render with an url" do
         get_auth new_upload_path(url: "https://cdn.donmai.us/original/d3/4e/d34e4cf0a437a5d65f8e82b7bcd02606.jpg"), @user
+
         assert_response :success
+        assert_select "input[name='upload[source]'][value='https://cdn.donmai.us/original/d3/4e/d34e4cf0a437a5d65f8e82b7bcd02606.jpg']"
       end
 
       should "add https:// to an url without a scheme" do
@@ -66,25 +71,65 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         assert_response 422
       end
 
-      should "render as an anonymous user" do
-        create(:completed_source_upload, uploader: @user)
+      should "not show other people's uploads to anonymous users" do
+        upload = create(:completed_source_upload, uploader: @user)
         get uploads_path
 
         assert_response :success
+        assert_select "a[href='#{upload_path(upload)}']", count: 0
       end
 
-      should "render as an uploader" do
-        create(:completed_source_upload, uploader: @user)
+      should "show uploaders their own uploads" do
+        upload = create(:completed_source_upload, uploader: @user)
         get_auth uploads_path, @user
 
         assert_response :success
+        assert_select "a[href='#{upload_path(upload)}']"
       end
 
-      should "render as an admin" do
-        create(:completed_source_upload, uploader: @user)
+      should "show other people's uploads to admins" do
+        upload = create(:completed_source_upload, uploader: @user)
         get_auth uploads_path, create(:admin_user)
 
         assert_response :success
+        assert_select "a[href='#{upload_path(upload)}']"
+      end
+
+      should "link to the post of an upload with one file" do
+        upload = create(:completed_source_upload, uploader: @user)
+        post = create(:post, media_asset: upload.media_assets.first)
+
+        get_auth uploads_path, @user
+
+        assert_response :success
+        assert_select ".upload-preview[data-is-posted='true'] a[href='#{post_path(post)}']", text: "post ##{post.id}", count: 1
+      end
+
+      should "show how many files of an upload have been posted" do
+        assets = [build(:upload_media_asset, status: "active"), build(:upload_media_asset, status: "active")]
+        upload = create(:upload, uploader: @user, status: "completed", media_asset_count: 2, upload_media_assets: assets)
+        post = create(:post, media_asset: assets.first.media_asset)
+
+        get_auth uploads_path, @user
+
+        assert_response :success
+        assert_select ".upload-preview[data-is-posted='false']" do
+          assert_select "a[href='#{upload_upload_media_assets_path(upload)}'] .media-asset-image-count-icon", text: "2", count: 1
+          assert_select "a[href='#{posts_path(tags: "id:#{post.id}")}']", text: "1/2 posted", count: 1
+        end
+      end
+
+      should "show which uploads are still loading and which have failed" do
+        loading = create(:upload, uploader: @user, status: "pending")
+        failed = create(:upload, uploader: @user, status: "error", error: "File not found")
+
+        get_auth uploads_path(search: { status: "pending" }), @user
+        assert_response :success
+        assert_select ".upload-preview a[href='#{upload_path(loading)}'] .media-asset-placeholder", text: "Loading"
+
+        get_auth uploads_path(search: { status: "error" }), @user
+        assert_response :success
+        assert_select ".upload-preview a[href='#{upload_path(failed)}'] .media-asset-placeholder", text: "Upload failed"
       end
 
       should "not show other users' uploads to members in the API" do
@@ -109,6 +154,29 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         should uploads.search_params(media_assets: { file_size: 1_000_000 }).with { @upload }
         should uploads.search_params(media_assets: { md5: "blah" }).with { [] }
 
+        should "find uploads by any of their sources" do
+          referer_upload = create(:upload, uploader: @user, source: "https://example.com/1.jpg", referer_url: "https://example.com/page")
+
+          get_auth uploads_path(search: { any_source_matches: "http://example.com/*" }), @user, as: :json
+          assert_equal([@upload.id], response.parsed_body.pluck("id"))
+
+          get_auth uploads_path(search: { any_source_matches: "https://example.com/1.jpg" }), @user, as: :json
+          assert_equal([referer_upload.id], response.parsed_body.pluck("id"))
+
+          get_auth uploads_path(search: { any_source_matches: "*/page" }), @user, as: :json
+          assert_equal([referer_upload.id], response.parsed_body.pluck("id"))
+        end
+
+        should "order uploads by ID" do
+          newer_upload = create(:completed_source_upload, uploader: @user)
+
+          get_auth uploads_path(search: { order: "id_asc" }), @user, as: :json
+          assert_equal([@upload.id, newer_upload.id], response.parsed_body.pluck("id"))
+
+          get_auth uploads_path(search: { order: "id_desc" }), @user, as: :json
+          assert_equal([newer_upload.id, @upload.id], response.parsed_body.pluck("id"))
+        end
+
         should "find uploads by their posts" do
           posted_upload = create(:completed_source_upload, uploader: @user)
           post = create(:post, media_asset: posted_upload.media_assets.first, tag_string: "touhou")
@@ -123,6 +191,12 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
           assert_equal([posted_upload.id], response.parsed_body.pluck("id"))
 
           get_auth uploads_path(search: { has_posts: false }), @user, as: :json
+          assert_equal([@upload.id], response.parsed_body.pluck("id"))
+
+          get_auth uploads_path(search: { is_posted: true }), @user, as: :json
+          assert_equal([posted_upload.id], response.parsed_body.pluck("id"))
+
+          get_auth uploads_path(search: { is_posted: false }), @user, as: :json
           assert_equal([@upload.id], response.parsed_body.pluck("id"))
 
           get_auth uploads_path(search: { has_posts: true }), create(:moderator_user), as: :json
@@ -174,11 +248,19 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
       end
 
+      should "show uploads to moderators" do
+        get_auth upload_path(create(:completed_source_upload, uploader: @user)), create(:moderator_user), as: :json
+
+        assert_response :success
+        assert_equal("completed", response.parsed_body["status"])
+      end
+
       should "render a completed source upload for the uploader" do
         upload = create(:completed_source_upload, uploader: @user)
         get_auth upload_path(upload), @user
 
         assert_response :success
+        assert_select ".upload-container[data-media-asset-id='#{upload.media_assets.first.id}']"
       end
 
       should "render a completed file upload for the uploader" do
@@ -186,6 +268,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         get_auth upload_path(upload), @user
 
         assert_response :success
+        assert_select ".upload-container[data-media-asset-id='#{upload.media_assets.first.id}']"
       end
 
       should "render a failed upload" do
@@ -193,6 +276,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         get_auth upload_path(upload), @user
 
         assert_response :success
+        assert_select "#a-show p", text: "Error: Not an image or video."
       end
 
       should "render a pending upload" do
@@ -200,6 +284,8 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         get_auth upload_path(upload), @user
 
         assert_response :success
+        assert_select "#a-show p", text: "Processing upload..."
+        assert_select "meta[http-equiv=refresh]"
       end
 
       should "render a processing upload" do
@@ -207,6 +293,8 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         get_auth upload_path(upload), @user
 
         assert_response :success
+        assert_select "#a-show p", text: "Processing upload..."
+        assert_select "meta[http-equiv=refresh]"
       end
 
       should "redirect a completed upload to the original post if it's a duplicate of an existing post" do
@@ -864,6 +952,22 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
+      context "for a source that would put the user at the queued images limit" do
+        should "queue the images" do
+          create(:upload_media_asset, upload: create(:upload, uploader: @user), status: "pending")
+          Source::Extractor::Null.any_instance.stubs(:response).returns(nil)
+          Source::Extractor::Null.any_instance.stubs(:image_urls).returns(%w[https://cdn.donmai.us/original/d3/4e/d34e4cf0a437a5d65f8e82b7bcd02606.jpg https://cdn.donmai.us/original/8d/81/8d819da4871c3ca39f428999df8220ce.jpg])
+
+          stub_const(Upload, :MAX_QUEUED_ASSETS, 3) do
+            create_upload!("https://example.com/post", user: @user)
+          end
+
+          assert_response 201
+          assert_nil(Upload.last.error)
+          assert_equal(2, Upload.last.upload_media_assets.count)
+        end
+      end
+
       should "work for a source URL containing unicode characters" do
         source = "https://cdn.donmai.us/original/d3/4e/d34e4cf0a437a5d65f8e82b7bcd02606.jpg?one=東方&two=a%20b"
 
@@ -997,7 +1101,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "uploading a .zip file from your computer" do
-        should "work" do
+        should "extract the files in order" do
           upload = assert_successful_upload("test/files/ugoira/ugoira.zip", user: @user)
 
           assert_equal(5, upload.media_asset_count)
@@ -1087,6 +1191,21 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
 
             assert_response 422
             assert_equal(["The archives are too large (uncompressed size: 12 KB; max size: 9.77 KB)"], response.parsed_body.dig("errors", "base"))
+          end
+        end
+
+        should "count the files in archives towards the file limit" do
+          files = { "0" => Rack::Test::UploadedFile.new("test/files/archive/directory.zip"), "1" => Rack::Test::UploadedFile.new("test/files/jpg/test.jpg") }
+
+          stub_const(Upload, :MAX_FILES_PER_UPLOAD, 2) do
+            post_auth uploads_path(format: :json), @user, params: { upload: { files: files }}
+            assert_response 422
+            assert_equal(["Can't upload more than 2 files at a time (total: 3)"], response.parsed_body.dig("errors", "base"))
+          end
+
+          stub_const(Upload, :MAX_FILES_PER_UPLOAD, 3) do
+            post_auth uploads_path(format: :json), @user, params: { upload: { files: files }}
+            assert_response 201
           end
         end
 
@@ -1254,7 +1373,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "uploading a .rar file from your computer" do
-        should "work" do
+        should "extract the files" do
           upload = assert_successful_upload("test/files/archive/ugoira.rar", user: @user)
 
           assert_equal(5, upload.media_asset_count)
@@ -1264,7 +1383,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "uploading a .7z file from your computer" do
-        should "work" do
+        should "extract the files" do
           upload = assert_successful_upload("test/files/archive/ugoira.7z", user: @user)
 
           assert_equal(5, upload.media_asset_count)
@@ -1274,7 +1393,7 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "uploading multiple files from your computer" do
-        should "work" do
+        should "upload every file" do
           files = {
             "0" => Rack::Test::UploadedFile.new("test/files/jpg/test.jpg"),
             "1" => Rack::Test::UploadedFile.new("test/files/png/test.png"),
@@ -1337,6 +1456,35 @@ class UploadsControllerTest < ActionDispatch::IntegrationTest
         should_upload_successfully("https://yande.re/post/show/482880")
         should_upload_successfully("https://panchokworkshop.com/520") # Tistory blog on a custom domain
         should_upload_successfully("https://bsky.app/profile/mzmanjo.bsky.social/post/3l7sbtazthn23")
+      end
+
+      should "rate limit uploads by level and upload history" do
+        source = "https://cdn.donmai.us/original/d3/4e/d34e4cf0a437a5d65f8e82b7bcd02606.jpg"
+
+        post_auth uploads_path(format: :json), create(:builder_user), params: { upload: { source: source }}
+        assert_rate_limit("uploads:create", per_minute: 24, burst: 60)
+
+        post_auth uploads_path(format: :json), @user, params: { upload: { source: source }}
+        assert_rate_limit("uploads:create", per_minute: 1, burst: 10)
+
+        create(:completed_source_upload, uploader: @user)
+        travel(5.hours)
+        post_auth uploads_path(format: :json), @user, params: { upload: { source: source }}
+        assert_rate_limit("uploads:create", per_minute: 2, burst: 15)
+
+        post = create(:deleted_post, uploader: @user)
+        travel(5.hours)
+        post_auth uploads_path(format: :json), @user, params: { upload: { source: source }}
+        assert_rate_limit("uploads:create", per_minute: 4, burst: 30)
+
+        post.update!(is_deleted: false)
+        post_auth uploads_path(format: :json), @user, params: { upload: { source: source }}
+        assert_rate_limit("uploads:create", per_minute: 8, burst: 60)
+      end
+
+      should "rate limit invalid uploads separately" do
+        post_auth uploads_path(format: :json), @user
+        assert_rate_limit("uploads:create:invalid", per_minute: 60, burst: 1)
       end
     end
   end

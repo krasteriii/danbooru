@@ -146,14 +146,14 @@ class DanbooruArchiveTest < ActiveSupport::TestCase
     end
 
     context "#uncompressed_size method" do
-      should "work" do
+      should "return the total size of the extracted files" do
         archive = Danbooru::Archive.open!("test/files/ugoira/ugoira.zip")
         assert_equal(6161, archive.uncompressed_size)
       end
     end
 
     context "#exists? method" do
-      should "work" do
+      should "pass each entry and the number of entries so far to the block" do
         archive = Danbooru::Archive.open!("test/files/ugoira/ugoira.zip")
         assert_equal(true, archive.exists? { |_entry, count| count > 4 })
       end
@@ -192,6 +192,18 @@ class DanbooruArchiveTest < ActiveSupport::TestCase
 
       assert_equal(true, archive.entries.any?(&:directory_traversal?))
       assert_raises(Danbooru::Archive::Error) { archive.extract! }
+    end
+
+    should "detect directory traversal in the middle of a path" do
+      Danbooru::Tempfile.create(["danbooru-archive-", ".zip"]) do |file|
+        Zip::File.open(file.path, create: true) do |zip|
+          zip.get_output_stream("images/../../test.txt") { |f| f.write("test") }
+          zip.get_output_stream("images/test..txt") { |f| f.write("test") }
+        end
+
+        archive = Danbooru::Archive.open!(file.path)
+        assert_equal({ "images/../../test.txt" => true, "images/test..txt" => false }, archive.entries.to_h { |entry| [entry.pathname, entry.directory_traversal?] })
+      end
     end
 
     should "detect paths that are too long" do

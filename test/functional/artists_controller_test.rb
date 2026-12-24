@@ -34,14 +34,19 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "show action" do
-      should "work for html responses" do
+      should "show the artist" do
         get artist_path(@masao.id)
+
         assert_response :success
+        assert_select "#a-show a.heading", text: "masao"
+        assert_select "a[href='#{posts_path(tags: "masao")}']"
       end
 
-      should "work for xml responses" do
+      should "return the artist as XML" do
         get artist_path(@masao.id), as: :xml
+
         assert_response :success
+        assert_equal("masao", response.parsed_body.at_xpath("/artist/name").text)
       end
 
       should "get the show page for a negated tag" do
@@ -66,6 +71,37 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
         assert_select ".artist-wiki", count: 0
       end
 
+      should "show which of the artist's URLs are inactive" do
+        as(@user) { @masao.update!(url_string: "-https://www.pixiv.net/users/32777\nhttps://example.com/masao") }
+        get artist_path(@masao.id)
+
+        assert_response :success
+        assert_select "a.inactive-artist-url", count: 1, text: "https://www.pixiv.net/users/32777"
+        assert_select "a:not(.inactive-artist-url)", text: "https://example.com/masao"
+      end
+
+      should "show the artist's other names, group, and members" do
+        group = as(@user) { create(:artist, name: "circle", other_names: ["サークル"]) }
+        member = as(@user) { create(:artist, name: "member", group_name: "circle") }
+
+        get artist_path(group.id)
+        assert_response :success
+        assert_select "a.artist-other-name", text: "サークル"
+        assert_select "a.artist-other-name", text: "member"
+
+        get artist_path(member.id)
+        assert_response :success
+        assert_select "a.artist-other-name", text: "circle"
+      end
+
+      should "label deleted artists" do
+        as(@user) { @masao.update!(is_deleted: true) }
+        get artist_path(@masao.id)
+
+        assert_response :success
+        assert_select ".deleted-artist-label", text: "DELETED"
+      end
+
       should "mark banned artists as noindex" do
         @artist = create(:artist, is_banned: true)
         get artist_path(@artist.id)
@@ -86,7 +122,10 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
     context "new action" do
       should "render" do
         get_auth new_artist_path, @user
+
         assert_response :success
+        assert_select "form[action='#{artists_path}'] input[name='artist[name]']"
+        assert_select "form textarea[name='artist[url_string]']"
       end
 
       should "prefill the form with the given names and URLs" do
@@ -108,6 +147,7 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
       should "get the show_or_new page for a nonexisting artist" do
         get_auth show_or_new_artists_path(name: "nobody"), @user
         assert_response :success
+        assert_select "#a-show", text: /nobody/i
       end
 
       should "show tag aliases for an artist tag that doesn't have an artist entry" do
@@ -129,7 +169,9 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
     context "edit action" do
       should "render" do
         get_auth edit_artist_path(@artist.id), @user
+
         assert_response :success
+        assert_select "input[name='artist[name]'][value='#{@artist.name}']"
       end
 
       should "render for an invalid url" do
@@ -139,6 +181,38 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
 
         assert_response :success
         assert_equal("https://.auone-net.jp/~hakueki/", artist.urls.last.url)
+      end
+    end
+
+    context "the links in the navbar" do
+      should "only let admins ban and unban artists" do
+        get_auth artist_path(@artist), @user
+        assert_response :success
+        assert_select "#subnav-ban, #subnav-unban", count: 0
+
+        get_auth artist_path(@artist), @admin
+        assert_response :success
+        assert_select "a#subnav-ban[data-method=put][href='#{ban_artist_path(@artist)}']"
+        assert_select "#subnav-unban", count: 0
+
+        @artist.ban!(@admin)
+        get_auth artist_path(@artist), @admin
+        assert_response :success
+        assert_select "a#subnav-unban[data-method=put][href='#{unban_artist_path(@artist)}']"
+        assert_select "#subnav-ban", count: 0
+      end
+
+      should "let users delete or undelete an artist while editing it" do
+        get_auth edit_artist_path(@artist), @user
+        assert_response :success
+        assert_select "a#subnav-delete[data-method=delete][href='#{artist_path(@artist)}']"
+        assert_select "#subnav-undelete", count: 0
+
+        as(@user) { @artist.update!(is_deleted: true) }
+        get_auth edit_artist_path(@artist), @user
+        assert_response :success
+        assert_select "a#subnav-undelete[data-params='artist[is_deleted]=false']"
+        assert_select "#subnav-delete", count: 0
       end
     end
 
@@ -220,9 +294,11 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
         assert_no_match(/SELECT/, response.parsed_body["message"])
       end
 
-      should "render" do
+      should "list the artists" do
         get artists_path
+
         assert_response :success
+        assert_select "#artist-#{@artist.id} a[href='#{artist_path(@artist)}']", text: @artist.name
       end
 
       should "get the sitemap" do
@@ -256,6 +332,31 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
         should respond_to_search(is_deleted: "true").with { @deleted }
         should respond_to_search(any_name_matches: "masao", order: "post_count").with { @masao }
         should respond_to_search(url_matches: "https://www.pixiv.net/users/32777 https://example.com/1234").with { @masao }
+        should respond_to_search(any_name_matches: "mas*").with { @masao }
+
+        should "find artists by a wildcard in their other names or group name" do
+          as(@user) do
+            @artist.update!(other_names: ["torino_aqua"])
+            @artgerm.update!(group_name: "torino_circle")
+          end
+
+          get artists_path(search: { any_name_matches: "torino*" }, format: "json")
+          assert_response :success
+          assert_equal([@artgerm.id, @artist.id], response.parsed_body.pluck("id"))
+        end
+
+        should "order artists by post count" do
+          create(:post, tag_string: "artgerm")
+          create(:post, tag_string: "artgerm")
+
+          get artists_path(search: { id: [@artist.id, @artgerm.id, @masao.id].join(","), order: "post_count" }, format: "json")
+          assert_response :success
+          assert_equal([@artgerm.id, @masao.id, @artist.id], response.parsed_body.pluck("id"))
+        end
+
+        should respond_to_search(any_name_or_url_matches: "masao").with { @masao }
+        should respond_to_search(any_name_or_url_matches: "https://www.pixiv.net/users/32777").with { @masao }
+        should respond_to_search(order: "name").with { [@banned, @deleted, @artgerm, @masao, @artist].sort_by(&:name) }
 
         context "ignoring whitespace" do
           should respond_to_search(url_matches: " https://www.pixiv.net/users/32777 ").with { @masao }
@@ -276,6 +377,70 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
           should respond_to_search(url_count: "1").with { [@artgerm, @masao] }
           should respond_to_search(url_count: ">0").with { [@artgerm, @masao] }
         end
+      end
+
+      should "show each artist's group and other names" do
+        as(@user) { @masao.update!(group_name: "circle", other_names: ["正男"]) }
+        get artists_path
+
+        assert_response :success
+        assert_select "#artist-#{@masao.id} .name-column", text: /group: circle/
+        assert_select "#artist-#{@masao.id} .other-names-column a[href=?]", artists_path(search: { any_name_matches: "正男" }), text: "正男"
+      end
+
+      should "mark deleted artists" do
+        as(@user) { @artist.update!(is_deleted: true) }
+        get artists_path
+
+        assert_response :success
+        assert_select "#artist-#{@artist.id} .status-column a", text: "Deleted"
+        assert_select "#artist-#{@masao.id} .status-column a", count: 0
+      end
+
+      should "hide a banned artist's other names and status from anonymous users" do
+        as(@user) { @artist.update!(is_banned: true, other_names: ["secret_name"]) }
+
+        get artists_path
+        assert_response :success
+        assert_select "#artist-#{@artist.id}", text: /secret_name|Banned/, count: 0
+
+        get_auth artists_path, @user
+        assert_response :success
+        assert_select "#artist-#{@artist.id} .other-names-column a", text: "secret_name"
+        assert_select "#artist-#{@artist.id} .status-column a", text: "Banned"
+      end
+
+      should "tell crawlers not to index searches" do
+        get artists_path
+        assert_select "meta[name=robots][content=noindex]", count: 0
+
+        get artists_path(search: { name: "masao" })
+        assert_select "meta[name=robots][content=noindex]"
+      end
+
+      should "redirect a quick search for an artist's exact name to the artist" do
+        get artists_path(search: { any_name_or_url_matches: "Masao" }, redirect: true)
+        assert_redirected_to artist_path(@masao)
+      end
+
+      should "not redirect a quick search that only matches the artist by URL" do
+        get artists_path(search: { any_name_or_url_matches: "https://www.pixiv.net/users/32777" }, redirect: true)
+
+        assert_response :success
+        assert_select "#artist-#{@masao.id}"
+      end
+
+      should "redirect other searches with one result to the artist" do
+        get artists_path(search: { url_matches: "https://www.pixiv.net/users/32777" }, redirect: true)
+        assert_redirected_to artist_path(@masao)
+      end
+
+      should "let logged-in users search faster than anonymous users" do
+        get artists_path
+        assert_rate_limit("artists:index", per_minute: 60, burst: 30)
+
+        get_auth artists_path, @user
+        assert_rate_limit("artists:index", per_minute: 120, burst: 40)
       end
     end
 
@@ -368,6 +533,18 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
         assert_equal("", @artist.reload.group_name)
       end
+
+      should "rate limit edits by level and experience" do
+        put_auth artist_path(@artist), create(:builder_user), params: { artist: { group_name: "aaa" }}
+        assert_rate_limit("artists:write", per_minute: 12, burst: 80)
+
+        put_auth artist_path(@artist), @user, params: { artist: { group_name: "bbb" }}
+        assert_rate_limit("artists:write", per_minute: 2.0 / 3, burst: 10)
+
+        travel(25.hours)
+        put_auth artist_path(@artist), @user, params: { artist: { group_name: "ccc" }}
+        assert_rate_limit("artists:write", per_minute: 2, burst: 30)
+      end
     end
 
     context "for a banned artist" do
@@ -422,7 +599,7 @@ class ArtistsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "revert action" do
-      should "work" do
+      should "restore the artist to the given version" do
         as(@user) do
           @artist.update(name: "xyz")
           travel(2.hours) { @artist.update(name: "abc") }

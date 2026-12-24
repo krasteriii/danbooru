@@ -226,7 +226,7 @@ class PoolTest < ActiveSupport::TestCase
       assert_equal(user3.id, @pool.versions.last.updater_id)
     end
 
-    should "should create a version if the name changes" do
+    should "create a version if the name changes" do
       as(create(:user)) { @pool.update!(name: "blah") }
       assert_equal("blah", @pool.versions.last.name)
       assert_equal(2, @pool.versions.size)
@@ -288,6 +288,7 @@ class PoolTest < ActiveSupport::TestCase
       should_not allow_value("x").for(:name)
       should_not allow_value("xx").for(:name)
       should_not allow_value("x" * 171).for(:name)
+      should_not allow_value("foo\u0001bar").for(:name).with_message("cannot contain non-printable characters")
     end
 
     context "when validating the name of an existing pool" do
@@ -377,6 +378,12 @@ class PoolTest < ActiveSupport::TestCase
       @pool = create(:pool, post_ids: [999_999_999, @banned.id, @visible2.id, @visible1.id])
 
       assert_equal(@visible2, Pool.cover_posts([@pool], @user)[@pool])
+    end
+
+    should "skip the first post if the user can't see it" do
+      @pool = create(:pool, post_ids: [@banned.id, @visible1.id])
+
+      assert_equal(@visible1, Pool.cover_posts([@pool], @user)[@pool])
     end
 
     should "include banned posts for users who can see them" do

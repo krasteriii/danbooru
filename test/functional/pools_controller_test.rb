@@ -16,6 +16,30 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
       should "list all pools" do
         get pools_path
         assert_response :success
+        assert_select "tbody a[href='#{pool_path(@pool)}']", text: "Beautiful Smile"
+      end
+
+      should "only list deleted pools when searching for them" do
+        as(@user) { @pool.update!(is_deleted: true) }
+
+        get pools_path
+        assert_response :success
+        assert_select "#pool-#{@pool.id}", count: 0
+
+        get pools_path(search: { is_deleted: "true" })
+        assert_response :success
+        assert_select "#pool-#{@pool.id}", count: 1
+      end
+
+      should "link to the last page of pools with more than one page" do
+        user = create(:user, per_page: 2)
+        short_pool = as(@user) { create(:pool, post_ids: [1, 2]) }
+        as(@user) { @pool.update!(post_ids: [1, 2, 3]) }
+
+        get_auth pools_path, user
+        assert_response :success
+        assert_select "tbody a.last-page[href='#{pool_path(@pool, page: 2)}']", text: "page 2"
+        assert_select "#pool-#{short_pool.id} a.last-page", count: 0
       end
 
       should "render for a sitemap" do
@@ -33,19 +57,77 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search(name_matches: "smiling beauty").with { @pool }
       should respond_to_search(linked_to: "touhou").with { @pool }
       should respond_to_search(not_linked_to: "touhou").with { [] }
+
+      should "redirect a quick search for a pool's exact name to the pool" do
+        get pools_path(search: { name_contains: "beautiful smile" }, redirect: true)
+        assert_redirected_to pool_path(@pool)
+      end
+
+      should "not redirect a quick search that only matches part of a pool's name" do
+        get pools_path(search: { name_contains: "beautiful" }, redirect: true)
+
+        assert_response :success
+        assert_select "#pool-#{@pool.id}"
+      end
+
+      should "redirect other searches with one result to the pool" do
+        get pools_path(search: { linked_to: "touhou" }, redirect: true)
+        assert_redirected_to pool_path(@pool)
+      end
+
+      context "with several pools" do
+        setup do
+          as(@user) { @collection = create(:pool, name: "The Collection", category: "collection") }
+        end
+
+        should respond_to_search(category: "collection").with { @collection }
+        should respond_to_search(category: "series").with { @pool }
+        should respond_to_search(order: "name").with { [@pool, @collection] }
+
+        should "order pools by creation date" do
+          as(@user) { @pool.update!(updated_at: 1.hour.from_now) }
+
+          get pools_path(search: { order: "created_at" }), as: :json
+          assert_equal([@collection.id, @pool.id], response.parsed_body.pluck("id"))
+        end
+
+        should "order pools by post count" do
+          as(@user) { @pool.update!(post_ids: [@post.id]) }
+
+          get pools_path(search: { order: "post_count" }), as: :json
+          assert_equal([@pool.id, @collection.id], response.parsed_body.pluck("id"))
+        end
+      end
     end
 
     context "show action" do
-      should "render" do
+      should "show the pool's name and description" do
         get pool_path(@pool)
+
         assert_response :success
+        assert_select "h1", text: /Beautiful Smile/
+        assert_select "#description a[href='#{wiki_page_path("touhou")}']", text: "touhou"
       end
     end
 
     context "gallery action" do
       should "render" do
+        pool = as(@user) { create(:pool, name: "test_series", category: "series", post_ids: [create(:post).id]) }
         get gallery_pools_path
+
         assert_response :success
+        assert_select "a[href='#{pool_path(pool)}']", text: "test series"
+      end
+
+      should "only list series pools by default" do
+        collection = as(@user) { create(:pool, category: "collection") }
+
+        get gallery_pools_path, as: :json
+        assert_response :success
+        assert_equal([@pool.id], response.parsed_body.pluck("id"))
+
+        get gallery_pools_path(search: { category: "collection" }), as: :json
+        assert_equal([collection.id], response.parsed_body.pluck("id"))
       end
 
       should "use the first visible post as the cover" do
@@ -60,7 +142,9 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
     context "new action" do
       should "render" do
         get_auth new_pool_path, @user
+
         assert_response :success
+        assert_select "input[name='pool[name]']"
       end
     end
 
@@ -85,7 +169,10 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
     context "edit action" do
       should "render" do
         get_auth edit_pool_path(@pool), @user
+
         assert_response :success
+        assert_select "input[name='pool[name]'][value='#{@pool.pretty_name}']"
+        assert_select "textarea[name='pool[description]']", text: @pool.description
       end
     end
 
@@ -178,6 +265,21 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(false, @pool.reload.is_deleted?)
         assert_equal(0, @pool.post_count)
       end
+
+      should "rate limit edits by level and experience" do
+        put_auth pool_path(@pool), @mod, params: { pool: { description: "aaa" }}
+        assert_rate_limit("pools:write", per_minute: 8, burst: 120)
+
+        put_auth pool_path(@pool), create(:builder_user), params: { pool: { description: "bbb" }}
+        assert_rate_limit("pools:write", per_minute: 4, burst: 60)
+
+        put_auth pool_path(@pool), @user, params: { pool: { description: "ccc" }}
+        assert_rate_limit("pools:write", per_minute: 2.0 / 3, burst: 10)
+
+        travel(25.hours)
+        put_auth pool_path(@pool), @user, params: { pool: { description: "ddd" }}
+        assert_rate_limit("pools:write", per_minute: 2, burst: 30)
+      end
     end
 
     context "destroy action" do
@@ -225,6 +327,7 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
         assert_redirected_to @pool
         assert_equal(false, @pool.reload.is_deleted?)
         assert_equal("Pool undeleted", flash[:notice])
+        assert_equal(["pool_undelete", @mod, @pool], ModAction.last.values_at(:category, :creator, :subject))
       end
 
       should "not restore posts removed after the pool was loaded" do

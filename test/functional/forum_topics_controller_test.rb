@@ -14,6 +14,27 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
       @forum_topic = create(:forum_topic, creator: @user, title: "my forum topic", original_post: build(:forum_post, creator: @user, topic: @forum_topic, body: "xxx"))
     end
 
+    context "when the forum is disabled" do
+      setup do
+        Danbooru.config.stubs(:forum_enabled?).returns(false)
+      end
+
+      should "redirect HTML pages to the home page" do
+        get forum_topics_path
+        assert_redirected_to root_path
+
+        get forum_topic_path(@forum_topic)
+        assert_redirected_to root_path
+      end
+
+      should "still allow API requests" do
+        get forum_topic_path(@forum_topic), as: :json
+
+        assert_response :success
+        assert_equal(@forum_topic.id, response.parsed_body["id"])
+      end
+    end
+
     context "for a level restricted topic" do
       setup do
         @forum_topic.update(min_level: User::Levels::MODERATOR, updater: @mod)
@@ -43,9 +64,27 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "show action" do
-      should "render" do
+      should "show the topic and its posts" do
         get forum_topic_path(@forum_topic)
+
         assert_response :success
+        assert_select "h1", text: /my forum topic/
+        assert_select ".forum-post", text: /xxx/
+      end
+
+      should "say when the topic is private, deleted, or locked" do
+        topic = create(:mod_up_forum_topic, creator: @mod, is_locked: true, original_post: build(:forum_post, creator: @mod))
+        topic.update!(is_deleted: true)
+
+        get_auth forum_topic_path(topic), @mod
+        assert_response :success
+        assert_select "h1", text: /\(moderator\+ only\)\s+\(deleted\)/
+        assert_select ".notice", text: /This topic has been locked/
+
+        get_auth forum_topic_path(@forum_topic), @mod
+        assert_response :success
+        assert_select "h1", text: /only|deleted/, count: 0
+        assert_select ".notice", text: /This topic has been locked/, count: 0
       end
 
       should "not show the Mark all as read link" do
@@ -175,7 +214,7 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
       should "record a topic visit for html requests" do
         get_auth forum_topic_path(@forum_topic), @user
         @user.reload
-        assert_not_nil(@user.last_forum_read_at)
+        assert_operator(@user.last_forum_read_at, :>, 1.minute.ago)
       end
 
       should "not record a topic visit for non-html requests" do
@@ -184,9 +223,21 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(Time.zone.parse("1960-01-01"), @user.last_forum_read_at)
       end
 
-      should "render for atom feed" do
+      should "show the posts in the atom feed" do
         get forum_topic_path(@forum_topic), params: { format: :atom }
+
         assert_response :success
+        assert_select "feed > title", text: /my forum topic/
+        assert_select "entry content", text: /xxx/
+      end
+
+      should "list the newest posts first in the atom feed" do
+        create(:forum_post, topic: @forum_topic, creator: @user, body: "first reply")
+        create(:forum_post, topic: @forum_topic, creator: @user, body: "second reply")
+        get forum_topic_path(@forum_topic), params: { format: :atom }
+
+        assert_response :success
+        assert_equal(["second reply", "first reply", "xxx"], response.parsed_body.css("entry content").map { |content| Nokogiri::HTML5.fragment(content.text).text.strip })
       end
 
       should "not show deleted forum posts in the atom feed to users who can't see them" do
@@ -237,6 +288,54 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
         assert_select "a.forum-post-link", count: 1, text: @other_topic.title
       end
 
+      should "show which topics are stickied, locked, deleted, or private" do
+        @other_topic.update!(is_locked: true)
+        @mod_topic.update!(is_deleted: true)
+
+        get_auth forum_topics_path(search: { is_deleted: "false" }), @mod
+        assert_response :success
+        assert_select "#forum-topic-#{@sticky_topic.id} .topic-status.stickied"
+        assert_select "#forum-topic-#{@sticky_topic.id} .topic-status.locked", count: 0
+        assert_select "#forum-topic-#{@other_topic.id} .topic-status.locked"
+        assert_select "#forum-topic-#{@other_topic.id} .topic-status.deleted", count: 0
+
+        get_auth forum_topics_path(search: { is_deleted: "true" }), @mod
+        assert_response :success
+        assert_select "#forum-topic-#{@mod_topic.id} .topic-status.deleted"
+        assert_select "#forum-topic-#{@mod_topic.id} .topic-status.private[title='Moderator only']"
+      end
+
+      should "show the status of each topic's bulk update requests" do
+        approved_topic = create(:forum_topic, category: "Tags", creator: @user, original_post: build(:forum_post, creator: @user))
+        rejected_topic = create(:forum_topic, category: "Tags", creator: @user, original_post: build(:forum_post, creator: @user))
+        create(:bulk_update_request, forum_topic: approved_topic, status: "approved", approver: @mod)
+        create(:bulk_update_request, forum_topic: rejected_topic, status: "rejected")
+
+        get forum_topics_path
+        assert_response :success
+        assert_select "#forum-topic-#{@forum_topic.id} .topic-status.pending", text: /1\s+pending/
+        assert_select "#forum-topic-#{approved_topic.id} .topic-status.approved", text: /approved/
+        assert_select "#forum-topic-#{rejected_topic.id} .topic-status.rejected", text: /rejected/
+      end
+
+      should "link to the last page of topics with more than one page" do
+        Danbooru.config.stubs(:posts_per_page).returns(2)
+        create_list(:forum_post, 2, topic: @other_topic, creator: @user)
+
+        get forum_topics_path
+        assert_response :success
+        assert_select "a.last-page", count: 1
+        assert_select "a.last-page[href='#{forum_topic_path(@other_topic, page: 2)}']", text: "page 2"
+      end
+
+      should "list stickied topics first" do
+        @sticky_topic.update_columns(updated_at: 1.year.ago) # rubocop:disable Rails/SkipsModelValidations
+        get forum_topics_path
+
+        assert_response :success
+        assert_select "tbody tr:first-child a.forum-post-link[href='#{forum_topic_path(@sticky_topic)}']"
+      end
+
       should "not list stickied topics first for JSON responses" do
         get forum_topics_path, params: { format: :json }
         assert_equal([@forum_topic, @other_topic, @sticky_topic].map(&:id), response.parsed_body.pluck(:id))
@@ -251,9 +350,18 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
         assert_equal([@other_topic.id], response.parsed_body.pluck(:id))
       end
 
-      should "render for atom feed" do
+      should "list the topics in the atom feed" do
         get forum_topics_path, params: { format: :atom }
+
         assert_response :success
+        assert_select "entry title", text: /my forum topic/
+      end
+
+      should "search by the title param" do
+        get forum_topics_path, params: { title: @other_topic.title, format: :json }
+
+        assert_response :success
+        assert_equal([@other_topic.id], response.parsed_body.pluck(:id))
       end
 
       should "render the atom feed when a topic has no forum posts" do
@@ -429,6 +537,41 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
           assert_equal([@other_topic.id], response.parsed_body.pluck("id"))
         end
 
+        should "not list ignored topics when searching for topics that aren't ignored" do
+          create(:forum_topic_visit, user: @user, forum_topic: @other_topic, last_read_at: 1.day.ago, status: :ignored)
+
+          get_auth forum_topics_path(search: { is_ignored: "false" }), @user, as: :json
+
+          assert_response :success
+          assert_equal([@forum_topic.id, @sticky_topic.id], response.parsed_body.pluck("id"))
+        end
+
+        should "search for read and unread topics" do
+          @sticky_topic.reload.mark_as_read!(@user)
+
+          get_auth forum_topics_path(search: { is_read: "true" }), @user, as: :json
+          assert_equal([@sticky_topic.id], response.parsed_body.pluck("id"))
+
+          get_auth forum_topics_path(search: { is_read: "false" }), @user, as: :json
+          assert_equal([@forum_topic.id, @other_topic.id], response.parsed_body.pluck("id"))
+        end
+
+        should "search by the status of the topic's bulk update requests" do
+          approved_topic = create(:forum_topic, category: "Tags", creator: @user, original_post: build(:forum_post, creator: @user))
+          rejected_topic = create(:forum_topic, category: "Tags", creator: @user, original_post: build(:forum_post, creator: @user))
+          create(:bulk_update_request, forum_topic: approved_topic, status: "approved", approver: @mod)
+          create(:bulk_update_request, forum_topic: rejected_topic, status: "rejected")
+
+          get_auth forum_topics_path(search: { status: "pending" }), @user, as: :json
+          assert_equal([@forum_topic.id], response.parsed_body.pluck("id"))
+
+          get_auth forum_topics_path(search: { status: "approved" }), @user, as: :json
+          assert_equal([approved_topic.id], response.parsed_body.pluck("id"))
+
+          get_auth forum_topics_path(search: { status: "rejected" }), @user, as: :json
+          assert_equal([rejected_topic.id], response.parsed_body.pluck("id"))
+        end
+
         should "keep ignored topics ignored after marking all as read" do
           visit = create(:forum_topic_visit, user: @user, forum_topic: @other_topic, last_read_at: 1.day.ago, status: :ignored)
 
@@ -442,12 +585,18 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
     context "edit action" do
       should "render if the editor is the creator of the topic" do
         get_auth edit_forum_topic_path(@forum_topic), @user
+
         assert_response :success
+        assert_select "input[name='forum_topic[title]'][value='#{@forum_topic.title}']"
+        assert_select "input[name='forum_topic[is_sticky]']", count: 0
       end
 
       should "render if the editor is a moderator" do
         get_auth edit_forum_topic_path(@forum_topic), @mod
+
         assert_response :success
+        assert_select "input[name='forum_topic[title]'][value='#{@forum_topic.title}']"
+        assert_select "input[type=checkbox][name='forum_topic[is_sticky]']"
       end
 
       should "fail if the editor is not the creator of the topic and is not a moderator" do
@@ -567,6 +716,20 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
           post_auth forum_topics_path, create(:banned_user), params: { forum_topic: { title: "bababa", original_post_attributes: { body: "xaxaxa" }}}
           assert_response 403
         end
+      end
+
+      should "rate limit new topics by experience" do
+        post_auth forum_topics_path, @user, params: { forum_topic: { title: "test", original_post_attributes: { body: "test" }}}
+        assert_rate_limit("forum_topics:create", per_minute: 1.0 / 3, burst: 1)
+
+        travel(25.hours)
+        post_auth forum_topics_path, @user, params: { forum_topic: { title: "test", original_post_attributes: { body: "test" }}}
+        assert_rate_limit("forum_topics:create", per_minute: 1, burst: 2)
+      end
+
+      should "rate limit invalid topics separately" do
+        post_auth forum_topics_path, @user, params: { forum_topic: { title: "", original_post_attributes: { body: "test" }}}
+        assert_rate_limit("forum_topics:create:invalid", per_minute: 60, burst: 5)
       end
     end
 
@@ -815,6 +978,15 @@ class ForumTopicsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(false, @forum_topic.forum_posts.all?(&:is_deleted?))
         assert_equal(true, @forum_topic.forum_posts.all? { |post| post.updater == @mod })
         assert(ModAction.exists?(category: "forum_topic_undelete", subject: @forum_topic, creator: @mod))
+      end
+
+      should_when_fixed "not undelete posts that were deleted before the topic was (#7210)" do
+        deleted_post = as(@user) { create(:forum_post, topic: @forum_topic) }
+        delete_auth forum_post_path(deleted_post), @mod
+        delete_auth forum_topic_path(@forum_topic), @mod
+        post_auth undelete_forum_topic_path(@forum_topic), @mod
+
+        assert_equal(true, deleted_post.reload.is_deleted?)
       end
 
       should "not allow undeleting a topic that is not deleted" do

@@ -225,8 +225,9 @@ class CommentTest < ActiveSupport::TestCase
           @post.reload
         end
 
-        should "nullify the last_commented_at field" do
+        should "clear the post's last comment times" do
           assert_nil(@post.last_commented_at)
+          assert_nil(@post.last_comment_bumped_at)
         end
       end
 
@@ -270,6 +271,28 @@ class CommentTest < ActiveSupport::TestCase
           post.reload
           assert_equal(c2.created_at.to_s, post.last_commented_at.to_s)
         end
+      end
+
+      should "go back to the previous comments' times when the last comment is deleted" do
+        post = create(:post)
+        c1 = travel_to(3.hours.ago) { create(:comment, post: post) }
+        c2 = travel_to(2.hours.ago) { create(:comment, post: post, do_not_bump_post: true) }
+        c3 = travel_to(1.hour.ago) { create(:comment, post: post) }
+
+        c3.update!(is_deleted: true)
+        assert_equal(c2.created_at.to_s, post.reload.last_commented_at.to_s)
+        assert_equal(c1.created_at.to_s, post.last_comment_bumped_at.to_s)
+      end
+
+      should_when_fixed "clear the post's last comment times when all comments are deleted, oldest first (#7208)" do
+        post = create(:post)
+        c1 = travel_to(2.hours.ago) { create(:comment, post: post) }
+        c2 = travel_to(1.hour.ago) { create(:comment, post: post) }
+
+        c1.update!(is_deleted: true)
+        c2.update!(is_deleted: true)
+        assert_nil(post.reload.last_commented_at)
+        assert_nil(post.last_comment_bumped_at)
       end
 
       should "be searchable" do
@@ -405,6 +428,20 @@ class CommentTest < ActiveSupport::TestCase
       should "not check the number of links when the body is too long" do
         comment = build(:comment, body: (1..6_000).map { |i| "[[tag_#{i}]]" }.join(" ")).tap(&:validate)
         assert_equal(["is too long (maximum is 15000 characters)"], comment.errors[:body])
+      end
+
+      should "not allow more than one image" do
+        assert_equal(true, build(:comment, body: "!post #1").valid?)
+
+        comment = build(:comment, body: "!post #1\n!asset #2").tap(&:validate)
+        assert_equal(["can't include more than 1 image"], comment.errors[:body])
+      end
+
+      should "not allow more than 5 stickers" do
+        assert_equal(true, build(:comment, body: ":smile:\n\n" * 5).valid?)
+
+        comment = build(:comment, body: ":smile:\n\n" * 6).tap(&:validate)
+        assert_equal(["can't include more than 5 stickers"], comment.errors[:body])
       end
 
       should "not allow NSFW media embeds" do

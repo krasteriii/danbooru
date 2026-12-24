@@ -7,6 +7,11 @@ class BansControllerTest < ActionDispatch::IntegrationTest
         get_auth new_ban_path, create(:moderator_user), reauthenticate: true
 
         assert_response :success
+        assert_select "input[name='ban[user_name]']"
+        assert_select "input[name='ban[user_id]']", count: 0
+        assert_select "input[type=checkbox]", count: 0
+        assert_select "select[name='ban[duration]']"
+        assert_select "input[type=submit][value='Ban']"
       end
 
       should "redirect to the confirm password page if the moderator hasn't recently reauthenticated" do
@@ -20,13 +25,79 @@ class BansControllerTest < ActionDispatch::IntegrationTest
 
         assert_response 403
       end
+
+      should "not allow banning a user who is already banned" do
+        ban = create(:ban)
+        get_auth new_ban_path(ban: { user_id: ban.user_id }), create(:moderator_user), reauthenticate: true
+
+        assert_response :success
+        assert_select "input[type=submit][value='Ban'][disabled]"
+      end
+
+      context "for a user with recent content" do
+        setup do
+          @user = create(:user)
+        end
+
+        should "offer to delete their pending posts, comments, and forum posts" do
+          create_list(:pending_post, 2, uploader: @user)
+          create(:post, uploader: @user)
+          create(:comment, creator: @user)
+          topic = create(:forum_topic, creator: @user)
+          create(:forum_post, topic: topic, creator: @user)
+          get_auth new_ban_path(ban: { user_id: @user.id }), create(:moderator_user), reauthenticate: true
+
+          assert_response :success
+          assert_select "input[type=hidden][name='ban[user_id]'][value='#{@user.id}']"
+          assert_select "input[type=submit][value='Ban']:not([disabled])"
+          assert_select "label[for=ban_delete_posts]", text: "Delete 2 pending posts"
+          assert_select "input[name='ban[post_deletion_reason]']"
+          assert_select "label[for=ban_delete_comments]", text: "Delete 1 comments"
+          assert_select "label[for=ban_delete_forum_posts]", text: "Delete #{@user.forum_posts.count} forum posts and 1 forum topics"
+        end
+
+        should "not mention forum topics if they haven't created any" do
+          create(:forum_post, creator: @user, topic: create(:forum_topic))
+          get_auth new_ban_path(ban: { user_id: @user.id }), create(:moderator_user), reauthenticate: true
+
+          assert_response :success
+          assert_select "label[for=ban_delete_forum_posts]", text: "Delete 1 forum posts"
+        end
+
+        should "only offer to delete their votes to admins" do
+          create(:post_vote, user: @user)
+          create(:comment_vote, user: @user)
+
+          get_auth new_ban_path(ban: { user_id: @user.id }), create(:admin_user), reauthenticate: true
+          assert_response :success
+          assert_select "label[for=ban_delete_post_votes]", text: "Delete 1 post votes"
+          assert_select "label[for=ban_delete_comment_votes]", text: "Delete 1 comment votes"
+
+          get_auth new_ban_path(ban: { user_id: @user.id }), create(:moderator_user), reauthenticate: true
+          assert_response :success
+          assert_select "input[type=checkbox]", count: 0
+        end
+
+        should "not offer to delete content that is old or already deleted" do
+          create(:pending_post, uploader: @user, created_at: 4.days.ago)
+          create(:comment, creator: @user, created_at: 4.days.ago)
+          create(:comment, creator: @user, is_deleted: true)
+          create(:forum_post, creator: @user, topic: create(:forum_topic), created_at: 4.days.ago)
+          get_auth new_ban_path(ban: { user_id: @user.id }), create(:moderator_user), reauthenticate: true
+
+          assert_response :success
+          assert_select "input[type=checkbox]", count: 0
+        end
+      end
     end
 
     context "edit action" do
       should "render for a mod" do
-        get_auth edit_ban_path(create(:ban)), create(:moderator_user), reauthenticate: true
+        ban = create(:ban)
+        get_auth edit_ban_path(ban), create(:moderator_user), reauthenticate: true
 
         assert_response :success
+        assert_select "input[name='ban[reason]'][value='#{ban.reason}']"
       end
 
       should "redirect to the confirm password page if the moderator hasn't recently reauthenticated" do
@@ -40,6 +111,18 @@ class BansControllerTest < ActionDispatch::IntegrationTest
         get_auth edit_ban_path(create(:ban)), create(:user), reauthenticate: true
 
         assert_response 403
+      end
+
+      should "only let active bans be changed or removed" do
+        get_auth edit_ban_path(create(:ban)), create(:moderator_user), reauthenticate: true
+        assert_response :success
+        assert_select "input[type=submit][value='Unban']:not([disabled])"
+        assert_select "input[type=submit][value='Update']:not([disabled])"
+
+        get_auth edit_ban_path(create(:ban, created_at: 1.month.ago, duration: 1.day)), create(:moderator_user), reauthenticate: true
+        assert_response :success
+        assert_select "input[type=submit][value='Unban'][disabled]"
+        assert_select "input[type=submit][value='Update'][disabled]"
       end
     end
 
@@ -59,9 +142,12 @@ class BansControllerTest < ActionDispatch::IntegrationTest
         @ban2 = create(:ban, user: build(:builder_user), reason: "blah", banner: @mod, duration: 100.years)
       end
 
-      should "render" do
+      should "list the bans" do
         get bans_path
+
         assert_response :success
+        assert_select "[data-id='#{@ban1.id}']"
+        assert_select ".prose", text: /blah/
       end
 
       should "not return more than 200 bans per page in HTML, or 1000 in the API" do
@@ -78,6 +164,15 @@ class BansControllerTest < ActionDispatch::IntegrationTest
 
       should respond_to_search.with { [@ban2, @ban1] }
       should respond_to_search(reason_matches: "blah").with { @ban2 }
+      should respond_to_search(expired: "true").with { @ban1 }
+
+      should "order bans by when they expire" do
+        newest_ban = create(:ban, duration: 3.days)
+
+        get bans_path(search: { order: "expires_at_desc" }), as: :json
+        assert_equal([@ban2.id, newest_ban.id, @ban1.id], response.parsed_body.pluck("id"))
+      end
+
       should respond_to_search(expired: "false").with { @ban2 }
       should respond_to_search(duration: "<1w").with { @ban1 }
       should respond_to_search(duration_lt: "1w").with { @ban1 }

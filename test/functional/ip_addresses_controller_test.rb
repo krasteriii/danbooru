@@ -10,7 +10,9 @@ class IpAddressesControllerTest < ActionDispatch::IntegrationTest
     context "show action" do
       should "be visible to mods" do
         get_auth ip_address_path("1.2.3.4"), @mod
+
         assert_response :success
+        assert_select "h1", text: "IP Address: 1.2.3.4"
       end
 
       should "not be visible to members" do
@@ -24,10 +26,10 @@ class IpAddressesControllerTest < ActionDispatch::IntegrationTest
       end
 
       should "return 403 for an invalid IP address to non-mods" do
-        get_auth ip_address_path("abc"), @user
+        get ip_address_path("abc")
         assert_response 403
 
-        get ip_address_path("abc")
+        get_auth ip_address_path("abc"), @user
         assert_response 403
       end
 
@@ -58,7 +60,9 @@ class IpAddressesControllerTest < ActionDispatch::IntegrationTest
 
       should "work for a Tor address" do
         get_auth ip_address_path("2405:8100:8000::1"), @mod
+
         assert_response :success
+        assert_select "h1", text: "IP Address: 2405:8100:8000::1"
       end
     end
   end

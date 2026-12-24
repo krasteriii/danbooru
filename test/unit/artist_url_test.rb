@@ -88,7 +88,7 @@ class ArtistURLTest < ActiveSupport::TestCase
     end
 
     context "#search method" do
-      should "work" do
+      should "search by active status, artist, and URL" do
         @bkub = create(:artist, name: "bkub", is_deleted: false, url_string: "https://bkub.com")
         @masao = create(:artist, name: "masao", is_deleted: true, url_string: "-https://masao.com")
         @bkub_url = @bkub.urls.first
@@ -118,6 +118,15 @@ class ArtistURLTest < ActiveSupport::TestCase
         assert_search_equals([@bkub_url], url_not_ilike: "*MASAO*")
         assert_search_equals([@bkub_url], url_regex: "bkub")
         assert_search_equals([@bkub_url], url_not_regex: "masao")
+      end
+
+      should "order URLs by the given column and direction" do
+        url1 = create(:artist_url, url: "https://b.example.com")
+        url2 = create(:artist_url, url: "https://a.example.com")
+
+        assert_search_equals([url2, url1], order: "url_asc")
+        assert_search_equals([url1, url2], order: "url")
+        assert_search_equals([url1, url2], order: "id_asc")
       end
 
       should "work when searching for profile URLs without a scheme" do

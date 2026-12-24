@@ -21,9 +21,11 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
-      should "render" do
+      should "list the wiki pages" do
         get wiki_pages_path
+
         assert_response :success
+        assert_select "a[href='#{wiki_page_path(@miku)}']", text: "hatsune miku"
       end
 
       should "return 422 for search params with the wrong type" do
@@ -82,6 +84,13 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
       end
 
+      should "not redirect a quick search with a wildcard that matches one page" do
+        get wiki_pages_path(redirect: true, search: { title_normalize: "tagm*" })
+
+        assert_response :success
+        assert_select "tbody a[href='#{wiki_page_path(@tagme)}']"
+      end
+
       should "return 400 for a variant param that's a hash" do
         get wiki_pages_path(redirect: true, search: { title_normalize: "tagme" }, variant: { x: "y" })
         assert_response 400
@@ -90,6 +99,7 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search.with { [@picasso, @miku, @vocaloid, @deleted, @tagme] }
       should respond_to_search(title: "tagme").with { @tagme }
       should respond_to_search(title: "tagme", order: "post_count").with { @tagme }
+      should respond_to_search(order: "title").with { [@deleted, @miku, @picasso, @tagme, @vocaloid] }
       should respond_to_search(title_normalize: "TAGME  ").with { @tagme }
 
       should "sort wiki pages with the same post count by title" do
@@ -104,6 +114,15 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         get wiki_pages_path, params: { search: { title_ilike: "tie_*", order: "post_count" }}, as: :json
         assert_response :success
         assert_equal(%w[tie_alpha tie_beta tie_delta tie_echo tie_zeta], response.parsed_body.pluck("title"))
+      end
+
+      should "sort wiki pages by the tag's post count, with missing tags last" do
+        create(:tag, name: "tagme", post_count: 10)
+        create(:tag, name: "vocaloid", post_count: 20)
+
+        get wiki_pages_path, params: { search: { title_comma: "deleted,tagme,vocaloid", order: "post_count" }}, as: :json
+        assert_response :success
+        assert_equal(%w[vocaloid tagme deleted], response.parsed_body.pluck("title"))
       end
 
       should respond_to_search(hide_deleted: "true").with { [@picasso, @miku, @vocaloid, @tagme] }
@@ -175,6 +194,24 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         assert_response :success
       end
 
+      should "show the other names of a tag" do
+        as(@user) { @wiki_page.update!(other_names: ["初音ミク"]) }
+        get wiki_page_path(@wiki_page.title)
+
+        assert_response :success
+        assert_select ".wiki-other-name", text: "初音ミク"
+      end
+
+      should_when_fixed "show deleted posts in the post previews if the user shows deleted posts (#6990)" do
+        as(@user) { @wiki_page.update!(title: "touhou") }
+        active_post = create(:post, tag_string: "touhou")
+        deleted_post = create(:post, tag_string: "touhou", is_deleted: true)
+        get_auth wiki_page_path("touhou"), create(:user, show_deleted_posts: true)
+
+        assert_select "article[data-id='#{active_post.id}']"
+        assert_select "article[data-id='#{deleted_post.id}']"
+      end
+
       should "distinguish between an id and a title" do
         as(@user) { @wiki_page.update(title: "2019") }
 
@@ -188,9 +225,11 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         assert_response 404
       end
 
-      should "render for a title" do
+      should "find a wiki page by title" do
         get wiki_page_path(@wiki_page.title)
+
         assert_response :success
+        assert_select "h1", text: @wiki_page.pretty_title
       end
 
       should "render for a wiki without a tag" do
@@ -208,6 +247,23 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         assert_select "#wiki-page-body", text: /This wiki page does not exist/
       end
 
+      should "only show the 'create new wiki page' link to users who can create wiki pages" do
+        get wiki_page_path("what")
+        assert_select "#wiki-page-body a", text: "Create new wiki page", count: 0
+
+        get_auth wiki_page_path("what"), @user
+        assert_response 404
+        assert_select "#wiki-page-body a[href=?]", new_wiki_page_path(wiki_page: { title: "what" }), text: "Create new wiki page"
+      end
+
+      should "link to the posts for a tag without a wiki page" do
+        create(:tag, name: "what", post_count: 42)
+        get wiki_page_path("what")
+
+        assert_response 404
+        assert_select "#subnav-menu a[href=?]", posts_path(tags: "what"), text: "Posts (42)"
+      end
+
       should "return 404 to api requests for a nonexistent title" do
         get wiki_page_path("what"), as: :json
         assert_response 404
@@ -218,12 +274,15 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
 
         get wiki_page_path("...")
         assert_response :success
+        assert_equal("text/html", response.media_type)
 
         get wiki_page_path("....json")
         assert_response :success
+        assert_equal("...", response.parsed_body["title"])
 
         get wiki_page_path("....xml")
         assert_response :success
+        assert_equal("application/xml", response.media_type)
       end
 
       should "work for a title containing a file extension" do
@@ -271,6 +330,49 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         get wiki_page_path("foo.xml_bar")
         assert_response :success
         assert_equal("text/html", response.media_type)
+      end
+
+      should "say when the wiki page is locked or deleted" do
+        get wiki_page_path(@wiki_page.title)
+        assert_select "#wiki-page-title", text: /\((locked|deleted)\)/, count: 0
+
+        as(create(:builder_user)) { @wiki_page.update!(is_locked: true) }
+        get wiki_page_path(@wiki_page.title)
+        assert_response :success
+        assert_select "#wiki-page-title", text: /\(locked\)/
+
+        as(create(:builder_user)) { @wiki_page.update!(is_locked: false, is_deleted: true) }
+        get wiki_page_path(@wiki_page.title)
+        assert_response :success
+        assert_select "#wiki-page-title", text: /\(deleted\)/
+      end
+
+      should "say when the tag is deprecated" do
+        create(:tag, name: @wiki_page.title, is_deprecated: true)
+        get wiki_page_path(@wiki_page.title)
+
+        assert_response :success
+        assert_select "#wiki-page-body .fineprint", text: /This tag is deprecated and can't be added to new posts/
+      end
+
+      should "link to the artist unless the artist is deleted" do
+        artist = create(:artist, name: @wiki_page.title)
+        get wiki_page_path(@wiki_page.title)
+        assert_response :success
+        assert_select "#wiki-page-body a[href=?]", artist_path(artist), text: "View artist"
+
+        as(@user) { artist.update!(is_deleted: true) }
+        get wiki_page_path(@wiki_page.title)
+        assert_response :success
+        assert_select "#wiki-page-body a", text: "View artist", count: 0
+      end
+
+      should "tell crawlers not to index a banned artist's page when shown to approvers" do
+        create(:artist, name: @wiki_page.title, is_banned: true)
+        get_auth wiki_page_path(@wiki_page.title), create(:approver)
+
+        assert_response :success
+        assert_select "meta[name=robots][content=noindex]"
       end
 
       should "mark banned artists as noindex" do
@@ -354,9 +456,24 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         assert_select "input.button-primary[type=submit][value=Create]"
       end
 
+      should "say when the tag is deprecated" do
+        create(:tag, name: "bad_tag", is_deprecated: true)
+        create(:tag, name: "good_tag")
+
+        get_auth new_wiki_page_path(wiki_page: { title: "bad_tag" }), @mod
+        assert_response :success
+        assert_select "p", text: /This tag is deprecated and can't be added to new posts/
+
+        get_auth new_wiki_page_path(wiki_page: { title: "good_tag" }), @mod
+        assert_response :success
+        assert_select "p", text: /This tag is deprecated/, count: 0
+      end
+
       should "render without a title" do
         get_auth new_wiki_page_path, @mod
+
         assert_response :success
+        assert_select "form[action='#{wiki_pages_path}'] input[name='wiki_page[title]']"
       end
     end
 
@@ -366,6 +483,28 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
         get_auth edit_wiki_page_path(@wiki_page), @user
         assert_response :success
         assert_select "input.button-primary[type=submit][value=Update]"
+      end
+
+      should "only let builders lock the page" do
+        @wiki_page = as(@user) { create(:wiki_page) }
+        get_auth edit_wiki_page_path(@wiki_page), @user
+        assert_response :success
+        assert_select "input[name='wiki_page[is_locked]']", count: 0
+
+        get_auth edit_wiki_page_path(@wiki_page), create(:builder_user)
+        assert_response :success
+        assert_select "input[type=checkbox][name='wiki_page[is_locked]']"
+      end
+
+      should "show a Delete link for active pages and an Undelete link for deleted pages" do
+        @wiki_page = as(@user) { create(:wiki_page) }
+        get_auth edit_wiki_page_path(@wiki_page), @user
+        assert_select "#subnav-menu a[data-params='wiki_page[is_deleted]=true']", text: "Delete"
+
+        as(@user) { @wiki_page.update!(is_deleted: true) }
+        get_auth edit_wiki_page_path(@wiki_page), @user
+        assert_response :success
+        assert_select "#subnav-menu a[data-params='wiki_page[is_deleted]=false']", text: "Undelete"
       end
     end
 
@@ -391,6 +530,11 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
           post_auth wiki_pages_path, create(:banned_user), params: { wiki_page: { title: "abc", body: "abc" }}
           assert_response 403
         end
+      end
+
+      should "rate limit invalid wiki pages separately" do
+        post_auth wiki_pages_path, @user, params: { wiki_page: { title: "", body: "abc" }}
+        assert_rate_limit("wiki_pages:write:invalid", per_minute: 60, burst: 1)
       end
     end
 
@@ -451,6 +595,34 @@ class WikiPagesControllerTest < ActionDispatch::IntegrationTest
       should "warn about renaming a wiki page with a non-empty tag" do
         put_auth wiki_page_path(@wiki_page), @mod, params: { wiki_page: { title: "bar" }}
         assert_match(/still has 42 posts/, flash[:notice])
+      end
+
+      should "rate limit edits by level and experience" do
+        wiki_page = as(@mod) { create(:wiki_page) }
+        member = create(:user)
+
+        put_auth wiki_page_path(wiki_page), @builder, params: { wiki_page: { body: "aaa" }}
+        assert_rate_limit("wiki_pages:write", per_minute: 8, burst: 120)
+
+        put_auth wiki_page_path(wiki_page), member, params: { wiki_page: { body: "bbb" }}
+        assert_rate_limit("wiki_pages:write", per_minute: 2.0 / 3, burst: 10)
+
+        travel(25.hours)
+        put_auth wiki_page_path(wiki_page), member, params: { wiki_page: { body: "ccc" }}
+        assert_rate_limit("wiki_pages:write", per_minute: 2, burst: 30)
+      end
+
+      should "rate limit edits by new editors to the wikis of large tags separately" do
+        put_auth wiki_page_path(@wiki_page), @builder, params: { wiki_page: { body: "abc" }}
+        assert_rate_limit("wiki_pages:write", per_minute: 8, burst: 120)
+
+        put_auth wiki_page_path(@wiki_page), create(:user), params: { wiki_page: { body: "xyz" }}
+        assert_rate_limit("wiki_pages:write:large", per_minute: 2.0 / 3, burst: 1)
+      end
+
+      should "rate limit repeated edits to the same wiki page separately, even for builders" do
+        2.times { |n| put_auth wiki_page_path(@wiki_page), @builder, params: { wiki_page: { body: "edit #{n}" }} }
+        assert_rate_limit("wiki_pages:write:wiki-page-#{@wiki_page.id}", per_minute: 4, burst: 10)
       end
     end
 

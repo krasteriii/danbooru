@@ -171,7 +171,7 @@ class PostTest < ActiveSupport::TestCase
           @post = create(:pending_post)
         end
 
-        should "succeed" do
+        should "delete the post and add a flag with the reason" do
           @post.delete!("test")
 
           assert_equal(true, @post.is_deleted)
@@ -181,7 +181,7 @@ class PostTest < ActiveSupport::TestCase
       end
 
       context "that is still in cooldown after being flagged" do
-        should "succeed" do
+        should "delete the post and add a second flag" do
           flag = create(:post_flag)
           flag.post.delete!("test deletion")
 
@@ -278,6 +278,13 @@ class PostTest < ActiveSupport::TestCase
         post.update(parent_id: old_parent.id.to_s, old_parent_id: old_parent.id.to_s)
 
         assert_equal(new_parent.id, post.reload.parent_id)
+      end
+
+      should "keep a source changed by someone else when the source wasn't changed in the form" do
+        post = Post.find(create(:post, source: "https://example.com/new").id)
+        post.update(source: "https://example.com/old", old_source: "https://example.com/old")
+
+        assert_equal("https://example.com/new", post.reload.source)
       end
 
       should "not allow setting a parent whose ancestors form a loop" do
@@ -1106,6 +1113,13 @@ class PostTest < ActiveSupport::TestCase
 
             @post.update(tag_string: "-parent:#{@parent.id}")
             assert_nil(@post.parent_id)
+          end
+
+          should "not clear the parent with -parent:1234 if the post has a different parent" do
+            @post.update!(parent_id: @parent.id)
+            @post.update!(tag_string: "-parent:#{create(:post).id}")
+
+            assert_equal(@parent.id, @post.reload.parent_id)
           end
 
           should "swap the parent and child when setting the parent to the child" do
@@ -2305,6 +2319,56 @@ class PostTest < ActiveSupport::TestCase
         end
       end
 
+      should "add the wide_image and tall_image tags automatically" do
+        @post.update!(image_width: 4096, image_height: 1024, tag_string: "")
+        assert_equal(%w[absurdres highres tagme wide_image], @post.tag_array.sort)
+
+        @post.update!(image_width: 1024, image_height: 4096, tag_string: "")
+        assert_equal(%w[absurdres highres tagme tall_image], @post.tag_array.sort)
+
+        @post.update!(image_width: 1024, image_height: 4095, tag_string: "")
+        assert_equal(%w[absurdres highres tagme], @post.tag_array.sort)
+      end
+
+      should "add the absurdres and highres tags based on either dimension" do
+        @post.update!(image_width: 3200, image_height: 1000, tag_string: "aaa")
+        assert_equal(%w[aaa absurdres highres], @post.tag_array.sort)
+
+        @post.update!(image_width: 1000, image_height: 2400, tag_string: "aaa")
+        assert_equal(%w[aaa absurdres highres], @post.tag_array.sort)
+
+        @post.update!(image_width: 1600, image_height: 1000, tag_string: "aaa")
+        assert_equal(%w[aaa highres], @post.tag_array.sort)
+
+        @post.update!(image_width: 1000, image_height: 1200, tag_string: "aaa")
+        assert_equal(%w[aaa highres], @post.tag_array.sort)
+
+        @post.update!(image_width: 1599, image_height: 1199, tag_string: "aaa")
+        assert_equal(%w[aaa], @post.tag_array.sort)
+      end
+
+      should "only add the lowres tag when both dimensions are 500 pixels or less" do
+        @post.update!(image_width: 500, image_height: 500, tag_string: "aaa")
+        assert_equal(%w[aaa lowres], @post.tag_array.sort)
+
+        @post.update!(image_width: 500, image_height: 501, tag_string: "aaa")
+        assert_equal(%w[aaa], @post.tag_array.sort)
+      end
+
+      should "remove the tagme tag from posts with 30 or more tags" do
+        @post.update!(tag_string: "tagme #{(1..28).map { |n| "tag#{n}" }.join(" ")}")
+        assert_includes(@post.tag_array, "tagme")
+
+        @post.update!(tag_string: "tagme #{(1..29).map { |n| "tag#{n}" }.join(" ")}")
+        assert_not_includes(@post.tag_array, "tagme")
+      end
+
+      should "add the meme tag automatically to posts with a _(meme) tag" do
+        @post.update!(tag_string: "distracted_boyfriend_(meme)")
+
+        assert_includes(@post.tag_array, "meme")
+      end
+
       context "with a .zip file extension" do
         setup do
           @post.file_ext = "zip"
@@ -2674,6 +2738,11 @@ class PostTest < ActiveSupport::TestCase
           post = create(:post, tag_string: "tagme")
           assert_match(/Uploads must have at least \d+ general tags/, post.warnings.full_messages.join)
         end
+
+        should "not warn when an upload has 10 general tags" do
+          post = create(:post, tag_string: (1..10).map { |n| "tag_#{n}" }.join(" "))
+          assert_no_match(/Uploads must have at least/, post.warnings.full_messages.join)
+        end
       end
     end
   end
@@ -2682,10 +2751,47 @@ class PostTest < ActiveSupport::TestCase
     context "an existing post" do
       setup { @post = create(:post) }
 
-      should "call Tag.increment_post_counts with the correct params" do
-        @post.reload
-        Tag.expects(:increment_post_counts).once.with(["abc"])
-        @post.update(tag_string: "tag1 abc")
+      should "only change the post counts of tags that were added or removed" do
+        @post.reload.update!(tag_string: "tag1 abc")
+
+        assert_equal(1, Tag.find_by_name("tag1").post_count)
+        assert_equal(0, Tag.find_by_name("tag2").post_count)
+        assert_equal(1, Tag.find_by_name("abc").post_count)
+      end
+    end
+
+    context "when the number of new tags created per minute is limited" do
+      setup do
+        Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+        @post = create(:post, tag_string: "tag1")
+      end
+
+      should "not allow a member to create too many new tags" do
+        stub_const(Post, :MAX_NEW_TAGS, 2) do
+          as(create(:user)) { @post.update(tag_string: "tag1 new1 new2 new3") }
+        end
+
+        assert_equal(["You can't create more than 2 new tags per 1 minute. Wait a while and try again"], @post.errors[:base])
+        assert_equal("tag1", @post.reload.tag_string)
+        assert_not(Tag.exists?(name: "new1"))
+      end
+
+      should "not count tags that already exist" do
+        create(:tag, name: "tag2")
+
+        stub_const(Post, :MAX_NEW_TAGS, 2) do
+          as(create(:user)) { @post.update!(tag_string: "tag1 tag2 new1 new2") }
+        end
+
+        assert_equal("new1 new2 tag1 tag2", @post.reload.tag_string)
+      end
+
+      should "not limit builders" do
+        stub_const(Post, :MAX_NEW_TAGS, 2) do
+          as(create(:builder_user)) { @post.update!(tag_string: "tag1 new1 new2 new3") }
+        end
+
+        assert_equal("new1 new2 new3 tag1", @post.reload.tag_string)
       end
     end
 
@@ -2829,6 +2935,13 @@ class PostTest < ActiveSupport::TestCase
         assert_equal([@user1.id, @gold1.id], @parent.favorites.pluck(:user_id))
       end
 
+      should "do nothing for posts without a parent" do
+        @parent.give_favorites_to_parent
+
+        assert_equal(2, @parent.reload.fav_count)
+        assert_equal(1, ModAction.where(category: "post_move_favorites").count)
+      end
+
       should "create a vote for each user who can vote" do
         assert(@parent.votes.exists?(user: @gold1))
         assert(@parent.votes.exists?(user: @user1))
@@ -2863,15 +2976,6 @@ class PostTest < ActiveSupport::TestCase
         assert_equal(user2.name, post.uploader.name)
       end
 
-      context "tag post counts" do
-        setup { @post = build(:post) }
-
-        should "call Tag.increment_post_counts with the correct params" do
-          Tag.expects(:increment_post_counts).once.with(["tag1", "tag2"])
-          @post.save
-        end
-      end
-
       should "increment the uploaders post_upload_count" do
         assert_difference(-> { CurrentUser.user.post_upload_count }) do
           create(:post, uploader: CurrentUser.user)
@@ -2888,6 +2992,18 @@ class PostTest < ActiveSupport::TestCase
 
       assert_nothing_raised { post.vote!(1, user) }
       assert_equal(1, post.votes.count)
+      assert_equal(1, post.reload.score)
+    end
+
+    should "ignore votes by users who can't vote" do
+      user = create(:user)
+      post = create(:post)
+      post.vote!(1, user)
+      user.update!(is_banned: true)
+
+      post.vote!(-1, user)
+      post.unvote!(1, user)
+
       assert_equal(1, post.reload.score)
     end
 
@@ -2942,6 +3058,20 @@ class PostTest < ActiveSupport::TestCase
 
       post.reload
       assert_equal(1, post.score)
+    end
+  end
+
+  context "Copying notes:" do
+    should_when_fixed "leave a deleted note saying where the notes were copied from (#7358)" do
+      post = create(:post)
+      other_post = create(:post)
+      create(:note, post: post, body: "one")
+      create(:note, post: post, body: "two")
+      create(:note, post: post, body: "deleted", is_active: false)
+      post.reload.copy_notes_to(other_post)
+
+      assert_equal(["one", "two"], other_post.notes.active.map(&:body).sort)
+      assert_equal(["Copied 2 notes from post ##{post.id}."], other_post.notes.where(is_active: false).map(&:body))
     end
   end
 
@@ -3013,6 +3143,12 @@ class PostTest < ActiveSupport::TestCase
 
       assert_equal(@post.file_url, @post.file_url_for(build(:user)))
     end
+
+    should "use a placeholder thumbnail for Flash files" do
+      post = build(:post, file_ext: "swf", media_asset: build(:media_asset, file_ext: "swf"))
+
+      assert_match(%r{/images/flash-preview\.png\z}, post.preview_file_url)
+    end
   end
 
   context "Image sizes:" do
@@ -3022,11 +3158,28 @@ class PostTest < ActiveSupport::TestCase
       assert_equal(850, post.large_image_width)
       assert_equal(1, post.large_image_height)
     end
+
+    should "depend on the user's default image size" do
+      post = build(:post, image_width: 1700, image_height: 1000)
+      large_user = build(:user, default_image_size: "large")
+      original_user = build(:user, default_image_size: "original")
+
+      assert_equal([850, 500], [post.image_width_for(large_user), post.image_height_for(large_user)])
+      assert_equal([1700, 1000], [post.image_width_for(original_user), post.image_height_for(original_user)])
+    end
+
+    should "have a sample only for large static images and ugoiras" do
+      assert_equal(true, build(:post, image_width: 1700, file_ext: "jpg").has_large?)
+      assert_equal(false, build(:post, image_width: 850, file_ext: "jpg").has_large?)
+      assert_equal(false, build(:post, image_width: 1700, file_ext: "gif", tag_string: "animated_gif").has_large?)
+      assert_equal(false, build(:post, image_width: 1700, file_ext: "mp4").has_large?)
+      assert_equal(true, build(:post, image_width: 300, file_ext: "zip").has_large?)
+    end
   end
 
   context "Searching:" do
     context "the user_tag_match method" do
-      should "should not negate conditions before the search" do
+      should "not negate conditions before the search" do
         @post1 = create(:pending_post, tag_string: "solo")
         @post2 = create(:deleted_post, tag_string: "touhou")
 
@@ -3035,6 +3188,27 @@ class PostTest < ActiveSupport::TestCase
         assert_equal([@post2.id], Post.deleted.anon_tag_match("touhou").pluck(:id))
         assert_equal([], Post.deleted.anon_tag_match("-touhou").pluck(:id))
       end
+    end
+
+    should "find posts a user has reacted to with the reacted: metatag" do
+      user = create(:user)
+      post1 = create(:post)
+      post2 = create(:post)
+      # Reactions are disabled by default, so skip the reaction_id validation.
+      Reaction.new(creator: user, model: post1, reaction_id: "like").save!(validate: false)
+      Reaction.new(creator: create(:user), model: post2, reaction_id: "like").save!(validate: false)
+
+      assert_equal([post1], Post.anon_tag_match("reacted:#{user.name}"))
+      assert_equal([], Post.anon_tag_match("reacted:nobody"))
+    end
+
+    should "sort by the order param" do
+      post1 = create(:post, score: 1)
+      post2 = create(:post, score: 3)
+      post3 = create(:post, score: 2)
+
+      assert_search_equals([post2, post3, post1], order: "score")
+      assert_search_equals([post3, post2, post1])
     end
   end
 end

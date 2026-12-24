@@ -162,9 +162,11 @@ class NotesControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
-      should "render" do
+      should "list the notes" do
         get notes_path
+
         assert_response :success
+        assert_select "td", text: "000"
       end
 
       should "show edit links to members" do
@@ -204,6 +206,8 @@ class NotesControllerTest < ActionDispatch::IntegrationTest
       should "render" do
         get note_path(@note), params: { format: "json" }
         assert_response :success
+        assert_equal(@note.id, response.parsed_body["id"])
+        assert_equal("000", response.parsed_body["body"])
       end
     end
 
@@ -219,10 +223,12 @@ class NotesControllerTest < ActionDispatch::IntegrationTest
       should "create a note" do
         assert_difference("Note.count", 1) do
           post = create(:post)
-          post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: post.id }, format: :json }
+          post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: post.id, html_id: "x1" }, format: :json }
 
           assert_response :success
           assert_equal(1, post.notes.count)
+          assert_equal(post.notes.first.id, response.parsed_body["id"])
+          assert_equal("x1", response.parsed_body["html_id"])
         end
       end
 
@@ -279,6 +285,38 @@ class NotesControllerTest < ActionDispatch::IntegrationTest
 
         assert_response 403
         assert_equal(0, post.notes.count)
+      end
+
+      should "rate limit notes on different posts by level and experience" do
+        post_auth notes_path, create(:builder_user), params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: create(:post).id }}
+        assert_rate_limit("notes:write", per_minute: 12, burst: 60)
+
+        post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: create(:post).id }}
+        assert_rate_limit("notes:write", per_minute: 2.0 / 3, burst: 10)
+
+        travel(25.hours)
+        post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: create(:post).id }}
+        assert_rate_limit("notes:write", per_minute: 2, burst: 30)
+      end
+
+      should "rate limit more notes on the same post by level and experience" do
+        builder = create(:builder_user)
+        post = create(:post)
+
+        2.times { post_auth notes_path, builder, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: post.id }} }
+        assert_rate_limit("notes:write:post-#{post.id}", per_minute: 12, burst: 80)
+
+        2.times { post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: post.id }} }
+        assert_rate_limit("notes:write:post-#{post.id}", per_minute: 1, burst: 30)
+
+        travel(25.hours)
+        2.times { post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "abc", post_id: post.id }} }
+        assert_rate_limit("notes:write:post-#{post.id}", per_minute: 4, burst: 60)
+      end
+
+      should "rate limit invalid notes separately" do
+        post_auth notes_path, @user, params: { note: { x: 0, y: 0, width: 10, height: 10, body: "", post_id: create(:post).id }}
+        assert_rate_limit("notes:write:invalid", per_minute: 300, burst: 5)
       end
     end
 
@@ -350,6 +388,16 @@ class NotesControllerTest < ActionDispatch::IntegrationTest
         put_auth note_path(@note), @user, params: { note: { is_active: "" }, format: :json }
         assert_response 422
         assert_equal(true, @note.reload.is_active?)
+      end
+
+      should "rate limit repeated edits to the same note separately" do
+        editor = create(:user)
+
+        put_auth note_path(@note), editor, params: { note: { body: "111" }}
+        assert_rate_limit("notes:write", per_minute: 2.0 / 3, burst: 10)
+
+        put_auth note_path(@note), editor, params: { note: { body: "222" }}
+        assert_rate_limit("notes:write:note-#{@note.id}", per_minute: 12, burst: 80)
       end
     end
 

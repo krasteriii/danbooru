@@ -21,6 +21,27 @@ class UserNameChangeRequestTest < ActiveSupport::TestCase
         assert_equal(Danbooru.config.system_user, User.system.reload.name)
       end
 
+      should "only allow one name change per week" do
+        create(:user_name_change_request, user: @requester, original_name: "provence", desired_name: "abc")
+        req = build(:user_name_change_request, user: @requester.reload, original_name: "abc", desired_name: "def", updater: @requester)
+
+        assert_equal(false, req.save)
+        assert_equal(["You can only submit one name change request per week"], req.errors.full_messages)
+
+        travel(8.days)
+        assert_equal(true, req.save)
+        assert_equal("def", @requester.reload.name)
+      end
+
+      should "allow a user whose name is invalid to change it again in the same week" do
+        create(:user_name_change_request, user: @requester, original_name: "provence", desired_name: "abc")
+        @requester.update_columns(name: "foo__bar") # rubocop:disable Rails/SkipsModelValidations
+        req = build(:user_name_change_request, user: @requester.reload, original_name: "foo__bar", desired_name: "def", updater: @requester)
+
+        assert_equal(true, req.save)
+        assert_equal("def", @requester.reload.name)
+      end
+
       should "not validate if the desired name already exists" do
         assert_difference("UserNameChangeRequest.count", 0) do
           user = create(:user)
@@ -37,6 +58,10 @@ class UserNameChangeRequestTest < ActiveSupport::TestCase
         user = create(:user)
         req = build(:user_name_change_request, user: user, original_name: user.name, desired_name: "Provence")
 
+        assert_equal(false, req.valid?)
+        assert_equal(["Desired name was recently used by another user"], req.errors.full_messages)
+
+        travel(11.months)
         assert_equal(false, req.valid?)
         assert_equal(["Desired name was recently used by another user"], req.errors.full_messages)
       end

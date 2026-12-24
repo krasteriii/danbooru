@@ -25,9 +25,12 @@ class PostFlagsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "show action" do
-      should "work" do
+      should "show the flag" do
         get post_flag_path(@post_flag), as: :json
+
         assert_response :success
+        assert_equal(@post_flag.id, response.parsed_body["id"])
+        assert_equal("xxx", response.parsed_body["reason"])
       end
     end
 
@@ -37,14 +40,19 @@ class PostFlagsControllerTest < ActionDispatch::IntegrationTest
         @unrelated_flag = create(:post_flag, reason: "poor quality")
       end
 
-      should "render" do
+      should "list the flags" do
         get post_flags_path
+
         assert_response :success
+        assert_select "tbody tr", count: 3
+        assert_select "#post-flag-#{@post_flag.id} td", text: /xxx/
       end
 
       should "render for json" do
         get post_flags_path, as: :json
+
         assert_response :success
+        assert_equal([@unrelated_flag.id, @other_flag.id, @post_flag.id], response.parsed_body.pluck("id"))
       end
 
       should "hide flagger names from regular users" do
@@ -116,6 +124,18 @@ class PostFlagsControllerTest < ActionDispatch::IntegrationTest
         should post_flags.search_params(reason_matches: "poor quality").with { @unrelated_flag }
         should post_flags.search_params(category: "normal").with { [@unrelated_flag, @other_flag, @post_flag] }
         should post_flags.search_params(category: "deleted").with { [] }
+        should post_flags.search_params(category: "bogus").with { [] }
+
+        context "for posts that weren't approved in time" do
+          setup do
+            @unapproved_flag = create(:post_flag, creator: User.system, reason: PostFlag::Reasons::UNAPPROVED, is_deletion: true)
+            @rejected_flag = create(:post_flag, creator: User.system, reason: "Unapproved in three days after returning to moderation queue (1 vote)", is_deletion: true)
+          end
+
+          should post_flags.search_params(category: "unapproved").with { @unapproved_flag }
+          should post_flags.search_params(category: "rejected").with { @rejected_flag }
+          should post_flags.search_params(category: "normal").with { [@unrelated_flag, @other_flag, @post_flag] }
+        end
 
         context "using includes" do
           should post_flags.search_params(post_id: -> { @post.id }).with { @post_flag }
@@ -218,6 +238,7 @@ class PostFlagsControllerTest < ActionDispatch::IntegrationTest
         get_auth edit_post_flag_path(@post_flag), @flagger
 
         assert_response :success
+        assert_select "input[name='post_flag[reason]'][value='#{@post_flag.reason}']"
       end
 
       should "render as a dialog for the javascript format" do

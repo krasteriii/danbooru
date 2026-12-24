@@ -22,7 +22,11 @@ class ModerationReportsControllerTest < ActionDispatch::IntegrationTest
 
       should "render" do
         get_auth new_moderation_report_path, @user, params: { moderation_report: { model_id: @comment.id, model_type: "Comment" }}
+
         assert_response :success
+        assert_select "form input[name='moderation_report[reason]']"
+        assert_select "form input[name='moderation_report[model_id]'][value='#{@comment.id}']"
+        assert_select "form input[name='moderation_report[model_type]'][value=Comment]"
       end
 
       should "not raise an exception when given an invalid model" do
@@ -76,9 +80,11 @@ class ModerationReportsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "as a moderator" do
-        should "render" do
+        should "show all reports" do
           get_auth moderation_reports_path, @mod
+
           assert_response :success
+          assert_select "tbody tr", count: ModerationReport.count
         end
 
         modreports = respond_to_search.as_user { @mod }
@@ -97,6 +103,13 @@ class ModerationReportsControllerTest < ActionDispatch::IntegrationTest
 
           assert_response :success
           assert_equal(@dmail.body, response.parsed_body.sole.dig("model", "body"))
+        end
+
+        should "show the sender of a dmail as the reported user" do
+          get_auth moderation_reports_path(search: { id: @dmail_report.id }), @mod
+
+          assert_response :success
+          assert_select "a[href=?]", moderation_reports_path(search: { recipient_name: @spammer.name }), count: 1
         end
 
         should "not show the reported dmail's share key" do
@@ -122,6 +135,16 @@ class ModerationReportsControllerTest < ActionDispatch::IntegrationTest
         @report = create(:moderation_report, model: @comment, creator: @user)
         get_auth moderation_report_path(@report), @mod
         assert_redirected_to moderation_reports_path(search: { id: @report.id })
+      end
+
+      should "redirect logged-in users to the index page, but not anonymous users" do
+        report = create(:moderation_report, model: @comment, creator: @user)
+
+        get moderation_report_path(report)
+        assert_response 403
+
+        get_auth moderation_report_path(report), @user
+        assert_redirected_to moderation_reports_path(search: { id: report.id })
       end
     end
 

@@ -22,9 +22,11 @@ class TagImplicationsControllerTest < ActionDispatch::IntegrationTest
         @unrelated_implication = create(:tag_implication, antecedent_name: "cat_ears", consequent_name: "animal_ears")
       end
 
-      should "render" do
+      should "list the implications" do
         get tag_implications_path
+
         assert_response :success
+        assert_select "td", text: /animal_ears/
       end
 
       should respond_to_search.with { [@unrelated_implication, @other_implication, @tag_implication] }
@@ -33,6 +35,22 @@ class TagImplicationsControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search(status: "deleted").with { @other_implication }
       should respond_to_search(antecedent_name_matches: " CAT EARS ").with { @unrelated_implication }
       should respond_to_search(consequent_name_matches: " animal ears ").with { @unrelated_implication }
+
+      should "search for all implications above or below a tag" do
+        kemonomimi_implication = create(:tag_implication, antecedent_name: "animal_ears", consequent_name: "kemonomimi_mode")
+
+        get tag_implications_path(search: { implied_from: "cat_ears" }), as: :json
+        assert_equal([kemonomimi_implication.id, @unrelated_implication.id], response.parsed_body.pluck("id"))
+
+        get tag_implications_path(search: { implied_from: "animal_ears" }), as: :json
+        assert_equal([kemonomimi_implication.id], response.parsed_body.pluck("id"))
+
+        get tag_implications_path(search: { implied_to: "kemonomimi_mode" }), as: :json
+        assert_equal([kemonomimi_implication.id, @unrelated_implication.id], response.parsed_body.pluck("id"))
+
+        get tag_implications_path(search: { implied_to: "animal_ears" }), as: :json
+        assert_equal([@unrelated_implication.id], response.parsed_body.pluck("id"))
+      end
 
       context "using includes" do
         should respond_to_search(antecedent_tag: { post_count: 10 }).with { @other_implication }
@@ -46,17 +64,28 @@ class TagImplicationsControllerTest < ActionDispatch::IntegrationTest
         should respond_to_search(creator_name: -> { @user.name }).with { @other_implication }
         should respond_to_search(creator: { level: User::Levels::BUILDER }).with { @other_implication }
       end
-
-      should "list all tag_implications (with search)" do
-        get tag_implications_path, params: { search: { antecedent_name: "aaa" }}
-        assert_response :success
-      end
     end
 
     context "show action" do
-      should "work" do
+      should "show both tags" do
         get tag_implication_path(@tag_implication)
+
         assert_response :success
+        assert_select "a", text: "aaa"
+        assert_select "a", text: "bbb"
+      end
+    end
+
+    context "show action for a request made on the forum" do
+      should "show the reason and link to the forum topic" do
+        topic = create(:forum_topic)
+        tag_implication = create(:tag_implication, forum_topic: topic)
+        tag_implication.update_columns(reason: "because [b]reasons[/b]") # rubocop:disable Rails/SkipsModelValidations
+
+        get tag_implication_path(tag_implication)
+        assert_response :success
+        assert_select "a[href='#{forum_topic_path(topic)}']", text: "topic ##{topic.id}"
+        assert_select ".prose strong", text: "reasons"
       end
     end
 

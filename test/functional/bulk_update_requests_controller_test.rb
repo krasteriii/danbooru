@@ -45,14 +45,49 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
     context "#new" do
       should "render" do
         get_auth new_bulk_update_request_path, @user
+
         assert_response :success
+        assert_select "textarea[name='bulk_update_request[script]']"
       end
     end
 
     context "#edit" do
       should "render" do
         get_auth edit_bulk_update_request_path(@bulk_update_request), @user
+
         assert_response :success
+        assert_select "textarea[name='bulk_update_request[script]']", text: @bulk_update_request.script
+      end
+    end
+
+    context "the request form" do
+      should "say which topic a new request will be attached to" do
+        get_auth new_bulk_update_request_path(bulk_update_request: { forum_topic_id: @forum_topic.id }), @user
+
+        assert_response :success
+        assert_select "p", text: /This request will be attached to/
+        assert_select "a[href='#{forum_topic_path(@forum_topic)}']", text: "topic ##{@forum_topic.id}: #{@forum_topic.title}"
+        assert_select "input[type=hidden][name='bulk_update_request[forum_topic_id]'][value='#{@forum_topic.id}']"
+        assert_select "input[name='bulk_update_request[title]']", count: 0
+      end
+
+      should "ask for a title for a request that isn't attached to a topic" do
+        get_auth new_bulk_update_request_path, @user
+
+        assert_response :success
+        assert_select "input[name='bulk_update_request[title]']"
+        assert_select "input[name='bulk_update_request[forum_topic_id]']", count: 0
+      end
+
+      should "only let admins move a request to another topic" do
+        get_auth edit_bulk_update_request_path(@bulk_update_request), @user
+        assert_response :success
+        assert_select "input[name='bulk_update_request[title]']", count: 0
+        assert_select "input[name='bulk_update_request[forum_topic_id]']", count: 0
+
+        get_auth edit_bulk_update_request_path(@bulk_update_request), @admin
+        assert_response :success
+        assert_select "input[name='bulk_update_request[forum_topic_id]'][value='#{@forum_topic.id}']"
       end
     end
 
@@ -65,10 +100,10 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_match(/456/, BulkUpdateRequest.last.forum_post.body)
       end
 
-      should "succeed" do
+      should "create the request" do
         assert_difference("BulkUpdateRequest.count", 1) do
           post_auth bulk_update_requests_path, @user, params: { bulk_update_request: attributes_for(:bulk_update_request) }
-          assert_response :redirect
+          assert_redirected_to BulkUpdateRequest.last.forum_post
         end
       end
 
@@ -159,6 +194,22 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
           assert_response 403
         end
       end
+
+      should "count requests by members against the forum limits, but not requests by builders" do
+        post_auth bulk_update_requests_path, @user, params: { bulk_update_request: attributes_for(:bulk_update_request) }
+        assert_rate_limit("forum_topics:create", per_minute: 1.0 / 3, burst: 1)
+
+        post_auth bulk_update_requests_path, @user, params: { bulk_update_request: attributes_for(:bulk_update_request).merge(forum_topic_id: @forum_topic.id) }
+        assert_rate_limit("forum_posts:create", per_minute: 0.5, burst: 2)
+
+        post_auth bulk_update_requests_path, @builder, params: { bulk_update_request: attributes_for(:bulk_update_request) }
+        assert_rate_limit("bulk_update_requests:write", per_minute: 1, burst: 20)
+      end
+
+      should "rate limit invalid requests separately" do
+        post_auth bulk_update_requests_path, @user, params: { bulk_update_request: attributes_for(:bulk_update_request).merge(script: "create alis gray -> grey") }
+        assert_rate_limit("bulk_update_requests:write:invalid", per_minute: 60, burst: 1)
+      end
     end
 
     context "#update" do
@@ -222,6 +273,23 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_response 403
         assert_equal(@forum_topic, @bulk_update_request.reload.forum_topic)
       end
+
+      should "rate limit edits by level and experience" do
+        builder_request = create(:bulk_update_request, user: @builder)
+
+        put_auth bulk_update_request_path(@bulk_update_request), @admin, params: { bulk_update_request: { script: "create alias aaa -> ccc" }}
+        assert_rate_limit("bulk_update_requests:write", per_minute: 60, burst: 50)
+
+        put_auth bulk_update_request_path(builder_request), @builder, params: { bulk_update_request: { script: "create alias aaa -> ddd" }}
+        assert_rate_limit("bulk_update_requests:write", per_minute: 1, burst: 20)
+
+        put_auth bulk_update_request_path(@bulk_update_request), @user, params: { bulk_update_request: { script: "create alias aaa -> eee" }}
+        assert_rate_limit("bulk_update_requests:write", per_minute: 1, burst: 5)
+
+        travel(5.hours)
+        put_auth bulk_update_request_path(@bulk_update_request), @user, params: { bulk_update_request: { script: "create alias aaa -> fff" }}
+        assert_rate_limit("bulk_update_requests:write", per_minute: 1, burst: 20)
+      end
     end
 
     context "#index" do
@@ -231,9 +299,13 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
         @approved_bur = create(:bulk_update_request, status: "approved", approver: @admin)
       end
 
-      should "render" do
+      should "list the requests and their status" do
         get bulk_update_requests_path
+
         assert_response :success
+        assert_select "#bulk-update-request-#{@other_bur.id}", text: /cirno/
+        assert_select "#bulk-update-request-#{@rejected_bur.id}", text: /rejected/i
+        assert_select "#bulk-update-request-#{@approved_bur.id}", text: /approved/i
       end
 
       should respond_to_search.with { [@approved_bur, @rejected_bur, @other_bur, @bulk_update_request] }
@@ -243,6 +315,19 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search(tags_include_any: "cirno").with { @other_bur }
       should respond_to_search(score: "99999999999999999999").with { [] }
       should respond_to_search(score: "-99999999999999999999").with { [] }
+      should respond_to_search(order: "id_asc").with { [@bulk_update_request, @other_bur, @rejected_bur, @approved_bur] }
+      should respond_to_search(can_approve: "true").as_user { @admin }.with { [@other_bur, @bulk_update_request] }
+      should respond_to_search(can_approve: "true", status: "rejected").as_user { @admin }.with { [] }
+
+      should "order requests by when they were updated" do
+        @other_bur.update!(updated_at: 1.hour.from_now)
+
+        get bulk_update_requests_path(search: { order: "updated_at_desc" }), as: :json
+        assert_equal([@other_bur.id, @approved_bur.id, @rejected_bur.id, @bulk_update_request.id], response.parsed_body.pluck("id"))
+
+        get bulk_update_requests_path(search: { order: "updated_at_asc" }), as: :json
+        assert_equal([@bulk_update_request.id, @rejected_bur.id, @approved_bur.id, @other_bur.id], response.parsed_body.pluck("id"))
+      end
 
       context "using includes" do
         should respond_to_search(forum_topic_id: -> { @forum_topic.id }).with { @bulk_update_request }
@@ -277,6 +362,45 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#bulk-update-request-#{admin_bur.id}", count: 1
         assert_includes(response.body, "Secret admin topic")
         assert_includes(response.body, "+1 /")
+      end
+
+      should "not show a BUR without a forum post in a private topic to users who can't see the topic" do
+        private_topic = create(:mod_up_forum_topic)
+        private_bur = as(@mod) { create(:bulk_update_request, user: @mod, forum_topic: private_topic) }
+        private_bur.update!(forum_post: nil)
+
+        get_auth bulk_update_requests_path(search: { id: private_bur.id }), @user, as: :json
+        assert_response :success
+        assert_equal([], response.parsed_body)
+
+        get_auth bulk_update_requests_path(search: { id: private_bur.id }), @mod, as: :json
+        assert_response :success
+        assert_equal([private_bur.id], response.parsed_body.pluck("id"))
+
+        get_auth bulk_update_request_path(private_bur), @user, as: :json
+        assert_response 403
+
+        get_auth bulk_update_request_path(private_bur), @mod, as: :json
+        assert_response :success
+      end
+
+      should "only show a BUR without a forum post in a deleted topic to moderators" do
+        deleted_topic = create(:forum_topic)
+        deleted_bur = as(@mod) { create(:bulk_update_request, user: @mod, forum_topic: deleted_topic) }
+        deleted_bur.update!(forum_post: nil)
+        deleted_topic.soft_delete!(updater: @mod)
+
+        get_auth bulk_update_requests_path(search: { id: deleted_bur.id }), @user, as: :json
+        assert_equal([], response.parsed_body)
+
+        get_auth bulk_update_requests_path(search: { id: deleted_bur.id }), @mod, as: :json
+        assert_equal([deleted_bur.id], response.parsed_body.pluck("id"))
+
+        get_auth bulk_update_request_path(deleted_bur), @user, as: :json
+        assert_response 403
+
+        get_auth bulk_update_request_path(deleted_bur), @mod, as: :json
+        assert_response :success
       end
 
       should "not show a BUR in a deleted topic to users who can't see deleted posts" do
@@ -319,9 +443,54 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "#show" do
-      should "render" do
+      should "show the request" do
         get bulk_update_request_path(@bulk_update_request)
+
         assert_response :success
+        assert_select "#c-bulk-update-requests", text: /create alias aaa\s+->\s+bbb/
+      end
+
+      should "link to the forum post and show its votes" do
+        create(:forum_post_vote, forum_post: @bulk_update_request.forum_post, creator: @builder, score: 1)
+        create(:forum_post_vote, forum_post: @bulk_update_request.forum_post, creator: @mod, score: 1)
+        create(:forum_post_vote, forum_post: @bulk_update_request.forum_post, creator: @admin, score: -1)
+        get bulk_update_request_path(@bulk_update_request)
+
+        assert_response :success
+        assert_select "tr", text: /Forum\s+#{@forum_topic.title}/ do
+          assert_select "a[href=?]", forum_post_path(@bulk_update_request.forum_post)
+        end
+        assert_select "tr", text: %r{Votes\s+\+2 /\s+-1}
+        assert_select "tr", text: /Approver/, count: 0
+      end
+
+      should "show the approver" do
+        assert_approve_succeeds(@bulk_update_request, @admin)
+        get bulk_update_request_path(@bulk_update_request)
+
+        assert_response :success
+        assert_select "tr", text: /Status\s+approved/
+        assert_select "tr", text: /Approver\s+#{@admin.name}/
+      end
+
+      should "link to the forum topic when there is no forum post" do
+        @bulk_update_request.update!(forum_post: nil)
+        get bulk_update_request_path(@bulk_update_request)
+
+        assert_response :success
+        assert_select "tr", text: /Forum\s+#{@forum_topic.title}/ do
+          assert_select "a[href=?]", forum_topic_path(@forum_topic)
+        end
+        assert_select "tr", text: /Votes/, count: 0
+        assert_select ".forum-post-votes", count: 0
+      end
+
+      should "render when there is no forum topic" do
+        @bulk_update_request.update!(forum_post: nil, forum_topic: nil)
+        get bulk_update_request_path(@bulk_update_request)
+
+        assert_response :success
+        assert_select "tr", text: /Forum\s+None/
       end
 
       should "not allow viewing a BUR in a private topic for users who can't see the topic" do
@@ -366,7 +535,7 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
 
     context "#destroy" do
       context "for the creator" do
-        should "succeed" do
+        should "reject the request" do
           delete_auth bulk_update_request_path(@bulk_update_request), @user
           assert_response :redirect
           assert_equal("rejected", @bulk_update_request.reload.status)
@@ -383,7 +552,7 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "for an admin" do
-        should "succeed" do
+        should "reject the request" do
           delete_auth bulk_update_request_path(@bulk_update_request), @admin
           assert_response :redirect
           assert_equal("rejected", @bulk_update_request.reload.status)
@@ -433,8 +602,8 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
           create(:tag, name: "artist1b", category: Tag.categories.general, post_count: 0)
           create(:tag, name: "artist2a", category: Tag.categories.artist, post_count: 20)
 
-          assert_approve_succeeds("rename artist1a -> artist1b\ncreate alias artist2a -> artist2b", @builder)
-          assert_equal(true, TagAlias.exists?(antecedent_name: "artist2a", consequent_name: "artist2b", status: "active"))
+          bur = assert_approve_succeeds("rename artist1a -> artist1b\ncreate alias artist2a -> artist2b", @builder)
+          assert_equal(true, TagAlias.exists?(antecedent_name: "artist2a", consequent_name: "artist2b", status: "active", forum_topic: bur.forum_topic))
         end
 
         should "fail when approving a BUR with a mix of allowed and disallowed lines" do
@@ -477,6 +646,14 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
 
           assert_approve_fails("alias art1a -> art1b", @builder, "Can't approve create alias [[art1a]] -> [[art1b]] ([[art1a]] is a banned artist; requires Admin)")
           assert_equal(false, artist.reload.is_banned?)
+        end
+
+        should "fail when aliasing a small artist to a small tag that isn't an artist" do
+          create(:tag, name: "art1a", category: Tag.categories.artist, post_count: 10)
+          create(:tag, name: "char1a", category: Tag.categories.character, post_count: 10)
+
+          assert_approve_fails("alias art1a -> char1a", @builder)
+          assert_equal(false, TagAlias.exists?(antecedent_name: "art1a", consequent_name: "char1a"))
         end
 
         should "fail when renaming a small banned artist to an unused name" do
@@ -801,7 +978,7 @@ class BulkUpdateRequestsControllerTest < ActionDispatch::IntegrationTest
       end
 
       context "for an admin" do
-        should "succeed" do
+        should "process and approve the request" do
           post_auth approve_bulk_update_request_path(@bulk_update_request), @admin
 
           assert_response :redirect
