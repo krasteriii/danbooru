@@ -319,8 +319,7 @@ class SessionLoader
   end
 
   def update_api_key(api_key)
-    api_key.increment!(:uses, touch: :last_used_at)
-    api_key.update!(last_ip_address: request.remote_ip)
+    ApiKey.where(id: api_key.id).update_all(uses: ApiKey.arel_table[:uses] + 1, last_used_at: Time.zone.now, last_ip_address: ip_address) # rubocop:disable Rails/SkipsModelValidations
   end
 
   def set_time_zone
