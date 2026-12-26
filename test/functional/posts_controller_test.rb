@@ -166,6 +166,52 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_select "#related-list a", text: "Popular", count: 0
       end
 
+      should "render for order:modqueue and order:disapproved" do
+        get posts_path(tags: "order:modqueue")
+        assert_response :success
+
+        get posts_path(tags: "order:disapproved")
+        assert_response :success
+      end
+
+      should "sort by a count when also searching by image size" do
+        post1 = create(:post)
+        post2 = create(:post)
+        create(:comment, post: post1)
+        create_list(:comment, 2, post: post2)
+
+        get posts_path(tags: "comment_count:>0 width:>0 order:comment_count")
+        assert_response :success
+        assert_equal([post2, post1].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+
+        get posts_path(tags: "comment_count:>0 width:>0 order:comment_count_asc")
+        assert_response :success
+        assert_equal([post1, post2].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+      end
+
+      should "sort by order:modqueue and order:disapproved when also searching by a count and image size" do
+        post1 = create(:pending_post, created_at: 2.days.ago)
+        post2 = create(:pending_post, created_at: 1.day.ago)
+        create(:post_disapproval, post: post1, created_at: 2.hours.ago)
+        create(:post_disapproval, post: post2, created_at: 1.hour.ago)
+
+        get posts_path(tags: "disapproval_count:>0 width:>0 order:modqueue")
+        assert_response :success
+        assert_equal([post2, post1].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+
+        get posts_path(tags: "disapproval_count:>0 width:>0 order:modqueue_asc")
+        assert_response :success
+        assert_equal([post1, post2].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+
+        get posts_path(tags: "disapproval_count:>0 width:>0 order:disapproved")
+        assert_response :success
+        assert_equal([post2, post1].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+
+        get posts_path(tags: "disapproval_count:>0 width:>0 order:disapproved_asc")
+        assert_response :success
+        assert_equal([post1, post2].map { it.id.to_s }, css_select(".post-preview").pluck("data-id"))
+      end
+
       should "only link to a tag's forum discussions when the forum is enabled" do
         get posts_path(tags: "aaaa")
         assert_select "#related-list a[href=?]", forum_posts_path(search: { linked_to: "aaaa" }), text: "Discussions"
@@ -2091,6 +2137,27 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
         assert_redirected_to post
         assert_match(/Duplicate of post ##{post.id}; merging tags.*Couldn't create pool: Name cannot contain commas/m, flash[:notice])
+      end
+
+      should "show an error when posting a file that failed to upload" do
+        assert_no_difference("Post.count") do
+          create_post!(user: @user, media_asset: create(:media_asset, status: "failed"))
+        end
+
+        assert_response :success
+        assert_equal("The file isn't available. It may have failed to upload or been deleted. Try uploading it again", flash[:notice])
+      end
+
+      should "return a 422 error when posting a deleted file in the API" do
+        upload = create(:upload, uploader: @user, media_asset_count: 1, status: "completed")
+        asset = create(:upload_media_asset, upload: upload, media_asset: create(:media_asset, status: "deleted"))
+
+        assert_no_difference("Post.count") do
+          post_auth posts_path(format: :json), @user, params: { upload_media_asset_id: asset.id, post: { rating: "q", tag_string: "tagme" }}
+        end
+
+        assert_response 422
+        assert_equal(["The file isn't available. It may have failed to upload or been deleted. Try uploading it again"], response.parsed_body.dig("errors", "base"))
       end
 
       should "show the original post's errors if merging tags into a duplicate fails" do
