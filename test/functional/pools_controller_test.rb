@@ -130,6 +130,11 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
         assert_equal([collection.id], response.parsed_body.pluck("id"))
       end
 
+      should "return 406 for a .js request" do
+        get gallery_pools_path(format: :js)
+        assert_response 406
+      end
+
       should "use the first visible post as the cover" do
         as(@user) { @pool.update!(category: "series", post_ids: [999_999_999, @post.id]) }
 
@@ -145,6 +150,15 @@ class PoolsControllerTest < ActionDispatch::IntegrationTest
 
         assert_response :success
         assert_select "input[name='pool[name]']"
+      end
+
+      should "not show the help notice if its wiki page is deleted" do
+        as(@user) { create(:wiki_page, title: "help:pool_notice", body: "Read the pool rules.", is_deleted: true) }
+
+        get_auth new_pool_path, @user
+
+        assert_response :success
+        assert_select ".prose", text: /Read the pool rules/, count: 0
       end
     end
 

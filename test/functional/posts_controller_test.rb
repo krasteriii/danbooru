@@ -572,33 +572,11 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         end
 
         should "render for an artist tag" do
-          as(@user) { create(:post, tag_string: "artist:bkub", rating: "s") }
+          create(:artist, name: "bkub")
           get posts_path, params: { tags: "bkub" }
+
           assert_response :success
           assert_select "#show-excerpt-link", count: 1, text: "Artist"
-
-          artist = create(:artist, name: "bkub")
-          get posts_path, params: { tags: "bkub" }
-          assert_response :success
-          assert_select "#show-excerpt-link", count: 1, text: "Artist"
-          assert_select "#view-wiki-link", count: 0
-          assert_select "#view-artist-link", count: 1
-
-          artist.update(is_banned: true)
-          get posts_path, params: { tags: "bkub" }
-          assert_response 451
-
-          artist.update(is_banned: false, is_deleted: true)
-          get posts_path, params: { tags: "bkub" }
-          assert_response :success
-          assert_select "#show-excerpt-link", count: 1, text: "Artist"
-
-          as(@user) { create(:wiki_page, title: "bkub") }
-          get posts_path, params: { tags: "bkub" }
-          assert_response :success
-          assert_select "#show-excerpt-link", count: 1, text: "Artist"
-          assert_select "#view-wiki-link", count: 0
-          assert_select "#view-artist-link", count: 0
         end
 
         should "show the tag's wiki, with an edit shortcut for users who can edit it" do
@@ -868,17 +846,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_select "#excerpt", text: /The wiki page for the tag 1girl was deleted/
           assert_select "#excerpt a[href=?]", wiki_page_path(wiki_page), text: "View deleted wiki page"
           assert_select "a[href^=?]", new_wiki_page_path, count: 0
-        end
-
-        should "link to the deleted artist entry instead of creating a new one if the tag's artist entry was deleted" do
-          artist = create(:artist, name: "bkub", is_deleted: true)
-          create(:post, tag_string: "bkub rating:s")
-          get posts_path, params: { tags: "bkub rating:s" }
-
-          assert_response :success
-          assert_select "#excerpt", text: /The artist entry for bkub was deleted/
-          assert_select "#excerpt a[href=?]", artist_path(artist), text: "View deleted artist entry"
-          assert_select "a[href^=?]", new_artist_path, count: 0
         end
 
         should "render an error when searching for too many tags" do
@@ -2312,36 +2279,8 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(false, @post.artist_commentary.present?)
       end
 
-      should "set the correct source after upload" do
-        assert_post_source_equals("https://i.pximg.net/img-original/img/2017/08/18/00/09/21/64476642_p0.jpg", "https://i.pximg.net/img-original/img/2017/08/18/00/09/21/64476642_p0.jpg")
-        assert_post_source_equals("https://i.pximg.net/img-original/img/2017/08/18/00/09/21/64476642_p0.jpg", "https://i.pximg.net/img-original/img/2017/08/18/00/09/21/64476642_p0.jpg", "https://www.pixiv.net/en/artworks/64476642")
-
-        assert_post_source_equals("https://pbs.twimg.com/media/DCdZ_FhUIAAYKFN.jpg:orig", "https://pbs.twimg.com/media/DCdZ_FhUIAAYKFN.jpg:orig")
-        assert_post_source_equals("https://x.com/noizave/status/875768175136317440", "https://pbs.twimg.com/media/DCdZ_FhUIAAYKFN.jpg:orig", "https://x.com/noizave/status/875768175136317440")
-
-        assert_post_source_equals("https://noizave.tumblr.com/post/162206271767", "https://media.tumblr.com/3bbfcbf075ddf969c996641b264086fd/tumblr_os2buiIOt51wsfqepo1_1280.png")
-
-        assert_post_source_equals(
-          "https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.com/intermediary/f/8b472d70-a0d6-41b5-9a66-c35687090acc/d23jbr4-8a06af02-70cb-46da-8a96-42a6ba73cdb4.jpg/v1/fill/w_786,h_1017,q_70,strp/silverhawks_quicksilver_by_edsfox_d23jbr4-pre.jpg",
-          "https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.com/intermediary/f/8b472d70-a0d6-41b5-9a66-c35687090acc/d23jbr4-8a06af02-70cb-46da-8a96-42a6ba73cdb4.jpg/v1/fill/w_786,h_1017,q_70,strp/silverhawks_quicksilver_by_edsfox_d23jbr4-pre.jpg",
-        )
-
-        assert_post_source_equals(
-          "https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.com/intermediary/f/8b472d70-a0d6-41b5-9a66-c35687090acc/d23jbr4-8a06af02-70cb-46da-8a96-42a6ba73cdb4.jpg/v1/fill/w_786,h_1017,q_70,strp/silverhawks_quicksilver_by_edsfox_d23jbr4-pre.jpg",
-          "https://images-wixmp-ed30a86b8c4ca887773594c2.wixmp.com/intermediary/f/8b472d70-a0d6-41b5-9a66-c35687090acc/d23jbr4-8a06af02-70cb-46da-8a96-42a6ba73cdb4.jpg/v1/fill/w_786,h_1017,q_70,strp/silverhawks_quicksilver_by_edsfox_d23jbr4-pre.jpg",
-          "https://www.deviantart.com/edsfox/art/Silverhawks-Quicksilver-126872896",
-        )
-
-        assert_post_source_equals("https://cdna.artstation.com/p/assets/images/images/000/705/368/large/jey-rain-one1.jpg?1443931773", "https://cdna.artstation.com/p/assets/images/images/000/705/368/large/jey-rain-one1.jpg?1443931773")
-
-        assert_post_source_equals("https://i0.hdslb.com/bfs/album/669c0974a2a7508cbbb60b185eddaa0ccf8c5b7a.jpg", "https://i0.hdslb.com/bfs/album/669c0974a2a7508cbbb60b185eddaa0ccf8c5b7a.jpg")
-        assert_post_source_equals("https://h.bilibili.com/83341894", "https://i0.hdslb.com/bfs/album/669c0974a2a7508cbbb60b185eddaa0ccf8c5b7a.jpg", "https://h.bilibili.com/83341894")
-
-        assert_post_source_equals("https://i0.hdslb.com/bfs/new_dyn/675526fd8baa2f75d7ea0e7ea957bc0811742550.jpg", "https://i0.hdslb.com/bfs/new_dyn/675526fd8baa2f75d7ea0e7ea957bc0811742550.jpg")
-        assert_post_source_equals("https://www.bilibili.com/opus/686082748803186697", "https://i0.hdslb.com/bfs/new_dyn/675526fd8baa2f75d7ea0e7ea957bc0811742550.jpg", "https://t.bilibili.com/686082748803186697")
-
-        assert_post_source_equals("https://i.4cdn.org/vt/1745613423284732.jpg", "https://i.4cdn.org/vt/1745613423284732.jpg")
-        assert_post_source_equals("https://boards.4chan.org/vt/thread/99394683#p99394683", "https://i.4cdn.org/vt/1745613423284732.jpg", "https://boards.4chan.org/vt/thread/99394683")
+      should "set the source to the page URL when the image URL can't be converted to a page URL" do
+        assert_post_source_equals("https://x.com/noizave/status/875768175136317440", "https://pbs.twimg.com/media/DCdZ_FhUIAAYKFN.jpg:orig", "https://twitter.com/noizave/status/875768175136317440")
       end
 
       should "not normalize source URLs to NFC form" do

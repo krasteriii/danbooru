@@ -7,7 +7,7 @@
     <% if @artist.is_banned? && !policy(@artist).can_view_banned? %>
       <p>This page has been removed because of a takedown request.</p>
     <% else %>
-      <%= render "artists/summary", artist: @artist %>
+      <%= render ArtistSummaryComponent.new(artist: @artist, current_user: CurrentUser.user) %>
 
       <% if @artist.tag.present? && @artist.tag.post_count > 0 %>
         <div class="recent-posts">
@@ -17,7 +17,7 @@
 
           <%= render BlacklistComponent.new(user: CurrentUser.user, inline: true) %>
 
-          <%= render_post_gallery(PostQuery.normalize(@artist.name, current_user: CurrentUser.user).posts_with_timeout(8), tags: @artist.name) %>
+          <%= render_post_gallery(PostQuery.normalize(@artist.name, current_user: CurrentUser.user).posts_with_timeout(8), tags: @artist.name, show_deleted: CurrentUser.user.show_deleted_posts?) %>
         </div>
       <% end %>
     <% end%>
