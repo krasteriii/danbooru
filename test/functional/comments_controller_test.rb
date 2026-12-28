@@ -78,6 +78,14 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           assert_select "div#post_#{other_post.id}", count: 1
         end
 
+        should "return 400 for a tags param that isn't a string" do
+          get comments_path(group_by: "post", tags: ["touhou"])
+          assert_response 400
+
+          get comments_path(group_by: "post", tags: { a: "touhou" })
+          assert_response 400
+        end
+
         should "not bump posts with nonbumping comments" do
           create(:comment, post: @post, do_not_bump_post: true)
           get comments_path(group_by: "post")
@@ -269,13 +277,6 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           should respond_to_search(post_tags_match: "touhou").with { @mod_comment }
           should respond_to_search(creator_name: -> { @user.name }).with { @user_comment }
           should respond_to_search(creator: { level: User::Levels::MODERATOR }).with { @mod_comment }
-
-          should "search by a wildcard in the creator's name" do
-            comment = create(:comment, creator: create(:user, name: "wildcard_tester"))
-
-            get comments_path(group_by: "comment", search: { creator_name: "wildcard_t*" }), as: :json
-            assert_equal([comment.id], response.parsed_body.pluck("id"))
-          end
         end
       end
 

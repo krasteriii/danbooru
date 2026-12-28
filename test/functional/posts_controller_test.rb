@@ -800,6 +800,15 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_select "#show-excerpt-link", count: 0
         end
 
+        should "work when the same metatag is both quoted and unquoted" do
+          post = create(:post, rating: "g")
+
+          get posts_path, params: { tags: 'rating:g rating:"g"' }
+
+          assert_response :success
+          assert_select "#post_#{post.id}", 1
+        end
+
         should "show the takedown notice for a search that includes a banned artist tag" do
           artist = create(:artist, is_banned: true)
           create(:post, tag_string: "#{artist.name} 1girl")
@@ -853,6 +862,50 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
           assert_response 422
           assert_select "h1", "Search Error"
+        end
+
+        should "not count the upvotes: metatag against the tag limit" do
+          get posts_path, params: { tags: "1girl solo upvotes:>5" }
+
+          assert_response :success
+        end
+
+        should "count the upvote: metatag against the tag limit" do
+          get posts_path, params: { tags: "1girl solo upvote:#{@user.name}" }
+
+          assert_response 422
+          assert_select "h1", "Search Error"
+        end
+
+        should "count status:, is:, parent:, and child: searches that use subqueries against the tag limit" do
+          get posts_path, params: { tags: "1girl solo status:appealed" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl solo -status:MODQUEUE" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl solo is:unmoderated" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl solo is:wiki_image" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl solo parent:deleted" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl solo child:modqueue" }
+          assert_response 422
+
+          get posts_path, params: { tags: "1girl parent:deleted parent:deleted" }
+          assert_response 422
+        end
+
+        should "not count other status:, is:, parent:, and child: searches against the tag limit" do
+          get posts_path, params: { tags: "1girl solo status:deleted is:sfw parent:none child:any" }
+          assert_response :success
+
+          get posts_path, params: { tags: "1girl solo status:pending is:parent parent:#{@post.id}" }
+          assert_response :success
         end
 
         should "render an error for a random: metatag that isn't a number" do
@@ -1281,6 +1334,15 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
           assert_select "article.post-preview", count: 1
           assert_select "#post_#{general_post.id}"
         end
+
+        should "work for a quoted rating metatag" do
+          post = create(:post, rating: "g")
+
+          get posts_path, params: { tags: 'rating:"g"', safe_mode: true }
+
+          assert_response :success
+          assert_select "#post_#{post.id}", 1
+        end
       end
 
       context "for a search that times out" do
@@ -1337,6 +1399,14 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
         get show_seq_post_path(posts[1].id), params: { seq: "next" }
         assert_redirected_to(posts[0])
+      end
+
+      should "return 400 for q and tags params that aren't single values" do
+        get show_seq_post_path(@post), params: { seq: "next", q: ["touhou"] }
+        assert_response 400
+
+        get show_seq_post_path(@post), params: { seq: "next", tags: { a: "touhou" }}
+        assert_response 400
       end
 
       should "skip banned posts the user can't see" do
@@ -1398,6 +1468,14 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         get_auth random_posts_path(tags: "ordvote:#{@user.name}"), @user
 
         assert_redirected_to(post_path(@post, q: "ordvote:#{@user.name}"))
+      end
+
+      should "return 400 for a tags param that isn't a string" do
+        get random_posts_path, params: { tags: ["aaaa"] }
+        assert_response 400
+
+        get random_posts_path, params: { tags: { a: "aaaa" }}
+        assert_response 400
       end
 
       should "return a 404 when no random posts can be found" do
