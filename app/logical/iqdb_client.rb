@@ -33,11 +33,13 @@ class IqdbClient
       elsif post_id.present?
         post = Post.find(post_id)
         raise User::PrivilegeError unless post.visible?(CurrentUser.user)
-        file = post.file(:"180x180")
+        if post.has_preview?
+          file = post.file(:"180x180")
+        end
       elsif media_asset_id.present?
         media_asset = MediaAsset.find(media_asset_id)
         raise User::PrivilegeError unless media_asset.policy(CurrentUser.user).can_see_image?
-        file = media_asset.variant("360x360").open_file
+        file = media_asset.variant("360x360")&.open_file
       end
 
       if hash.present?
@@ -122,11 +124,9 @@ class IqdbClient
       preview = media_file.preview!(180, 180)
       file = HTTP::FormData::File.new(preview)
       request(:post, "query", form: { file: file }, params: { limit: limit })
-    rescue MediaAsset::Error => e
-      raise Error, e.message
-    rescue ExternalCommand::SyscallError => e
+    rescue MediaAsset::Error, ExternalCommand::SyscallError => e
       MediaAsset.handle_blocked_file(e, media_file:, user: CurrentUser.user, action: "IQDB search")
-      raise Error, "The file couldn't be processed"
+      raise Error, e.is_a?(MediaAsset::Error) ? e.message : "File couldn't be processed"
     ensure
       preview&.close
       media_file&.close

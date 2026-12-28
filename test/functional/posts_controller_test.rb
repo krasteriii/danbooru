@@ -2052,6 +2052,13 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
         assert_equal("test", @post.tag_string)
       end
 
+      should "create a post for a PNG whose description is a number" do
+        media_asset = build(:media_asset, file_ext: "png", media_metadata: build(:media_metadata, file: "test/files/png/test-numeric-description.png"))
+        create_post!(tag_string: "test", media_asset: media_asset)
+
+        assert_redirected_to Post.last
+      end
+
       should "not allow upload or media asset IDs inside the post params" do
         assert_no_difference("Post.count") do
           create_post!(upload_media_asset_id: 1, media_asset_id: 1, upload_id: 1)
@@ -2667,17 +2674,6 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
         assert_response :success
         assert_equal(false, @post.reload.is_deleted?)
-      end
-
-      should "only offer to move favorites in the delete dialog if the post has a parent" do
-        delete_auth post_path(@post), @approver, xhr: true
-        assert_response :success
-        assert_no_match(/Move favorites to parent/, response.body)
-
-        @post.update!(parent: create(:post))
-        delete_auth post_path(@post), @approver, xhr: true
-        assert_response :success
-        assert_match(/Move favorites to parent/, response.body)
       end
 
       should "not raise an exception and should show an error notice if the reason is blank" do

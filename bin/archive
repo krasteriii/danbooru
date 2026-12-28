@@ -198,12 +198,13 @@ class ArchiveCommand
   # @rbs return: Hash[untyped, untyped] -- The error if the ugoira is invalid. Otherwise, the names of the files in the
   #   zip in order, the offset of each frame in the zip, and the paths of the extracted files.
   def self.ugoira(file, dir)
+    files = []
+
     # The zip isn't closed, because closing it only writes any changes back to the file. It doesn't hold the file open.
     zip = Zip::File.open(file)
     error = ugoira_error(zip, file)
     return { error: } if error
 
-    files = []
     zip.entries.each do |entry|
       files << "#{dir}/#{entry.name}"
       crc = 0
@@ -216,15 +217,13 @@ class ArchiveCommand
         end
       end
 
-      if crc != entry.crc
-        files.each { File.delete(it) }
-        return { error: INVALID_ZIP }
-      end
+      raise Zip::Error, "invalid CRC" if crc != entry.crc
     end
 
     frames = zip.entries.reject { |entry| entry.name == "animation.json" }
     { names: zip.entries.map(&:name), frame_offsets: frames.map(&:local_header_offset), files: }
   rescue Zip::Error
+    files.each { File.delete(it) }
     { error: INVALID_ZIP }
   end
 
@@ -244,6 +243,10 @@ class ArchiveCommand
 
           # "000000.jpg", "000001.png", "000002.gif", etc.
           if !entry.name.match?(/\A#{"%06d" % frame_n}\.(jpg|png|gif)\z/)
+            if !entry.name.end_with?(".jpg", ".png", ".gif")
+              return "file '#{entry.name}' has the wrong file extension (frames must be .jpg, .png, or .gif)"
+            end
+
             return "file '#{entry.name}' has invalid name (expected '#{"%06d" % frame_n}#{entry.name[/\.[^.]*\z/]}')"
           end
         end
@@ -259,7 +262,7 @@ class ArchiveCommand
 
         # Files are extracted from the offsets in the central directory, so they must point to the local headers we
         # checked here. Otherwise the central directory could point to a different file hidden inside another file.
-        return INVALID_ZIP if zip.entries[file_n].local_header_offset != offset
+        return INVALID_ZIP if zip.entries[file_n].local_header_offset != offset || entry.local_header_offset != offset
         offset += entry.calculate_local_header_size + entry.compressed_size
 
         if entry.name != "animation.json"
@@ -275,7 +278,13 @@ class ArchiveCommand
     end
 
     return INVALID_ZIP if file_n != zip.size || file_n != zip.entries.size
-    return INVALID_ZIP if zip.instance_variable_get(:@cdir).instance_variable_get(:@version_needed_for_extract) == Zip::VERSION_NEEDED_TO_EXTRACT_ZIP64 # XXX hack
+
+    # rubyzip doesn't say whether it read a ZIP64 end record, which can be hidden inside the last file, so check that the
+    # normal end record ("PK\x05\x06") is complete, and that only the central directory is between it and the last file.
+    tail = File.binread(file, nil, offset)
+    end_offset = tail.rindex("PK\x05\x06")
+    return INVALID_ZIP if end_offset.nil?
+    return INVALID_ZIP if tail[end_offset, 20] != [0x06054b50, 0, 0, file_n, file_n, end_offset, offset].pack("VvvvvVV")
 
     nil
   end

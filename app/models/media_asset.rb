@@ -55,6 +55,7 @@ class MediaAsset < ApplicationRecord
   scope :public_only, -> { where(is_public: true) }
   scope :private_only, -> { where(is_public: false) }
   scope :without_ai_tags, -> { where.not(AITag.where("ai_tags.media_asset_id = media_assets.id").select(1).arel.exists) }
+  scope :live, -> { where(status: [:processing, :active]) } # Only one asset per md5 can be live.
   scope :removed, -> { where(status: [:deleted, :expunged]) }
   scope :expired, -> { processing.where(created_at: ..4.hours.ago) }
 
@@ -72,7 +73,7 @@ class MediaAsset < ApplicationRecord
     failed: 500,
   }, default: :active
 
-  validates :md5, uniqueness: { conditions: -> { where(status: [:processing, :active]) }}, if: :md5_changed?
+  validates :md5, uniqueness: { conditions: -> { live }}, if: :md5_changed?
   validates :file_ext, inclusion: { in: FILE_TYPES, message: "File is not an image or video" }
   validates :file_key, length: { is: FILE_KEY_LENGTH }, uniqueness: true, if: :file_key_changed?
   validates :file_size, comparison: { greater_than: 0 }, if: :file_size_changed?
@@ -334,7 +335,7 @@ class MediaAsset < ApplicationRecord
       rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique => e
         raise if e.is_a?(ActiveRecord::RecordInvalid) && !e.record.errors.of_kind?(:md5, :taken)
 
-        media_asset = find_by!(md5: media_file.md5, status: [:processing, :active])
+        media_asset = live.find_by!(md5: media_file.md5)
         yield media_asset if block_given?
 
         # XXX If the asset is still being processed by another thread, wait up
@@ -370,7 +371,34 @@ class MediaAsset < ApplicationRecord
           end
         end
 
-        raise
+        error = processing_error(e)
+        DanbooruLogger.log(e, media_asset_id: media_asset&.id) if error.present?
+        raise error || e
+      end
+
+      # Convert an error from one of the programs or services used to process files to an error that can be shown to the
+      # user.
+      #
+      # @rbs error: Exception -- The error from processing the file.
+      # @rbs return: Error? -- The error to show to the user, or nil if the error is unexpected.
+      def processing_error(error)
+        # Errors raised by `parallel_each`, like when generating variants.
+        error = error.errors.first if error.is_a?(Concurrent::MultipleErrors)
+
+        case error
+        when FFmpeg::TimeoutError
+          Error.new("Video took too long to process")
+        when FFmpeg::Error
+          Error.new("Video couldn't be processed")
+        when MediaFile::Image::TimeoutError, AutotaggerClient::Error
+          Error.new(error.message)
+        when MediaFile::Image::Error
+          Error.new("Image couldn't be processed")
+        when ExternalCommand::TimeoutError
+          Error.new("File took too long to process")
+        when ExternalCommand::SyscallError, Danbooru::Archive::Error
+          Error.new("File couldn't be processed")
+        end
       end
 
       # If `error` is because a program called a blocked syscall while processing `media_file`, log who did it and save
@@ -452,10 +480,12 @@ class MediaAsset < ApplicationRecord
         elsif media_file.duration.to_i > MAX_VIDEO_DURATION && !uploader.is_admin?
           raise Error, "File duration must be less than #{MAX_VIDEO_DURATION} seconds"
         end
-      rescue MediaFile::Ugoira::Error, MediaFile::Image::TimeoutError => e
+      rescue MediaFile::Ugoira::Error => e
         raise Error, e.message
-      rescue FFmpeg::TimeoutError
-        raise Error, "Video took too long to process"
+      rescue StandardError => e
+        error = processing_error(e)
+        DanbooruLogger.log(e) if error.present?
+        raise error || e
       end
     end
 
@@ -550,7 +580,7 @@ class MediaAsset < ApplicationRecord
 
     def trash!(current_user, log: true)
       with_lock do
-        variants.each(&:trash_file!)
+        unshared_variants.each(&:trash_file!)
         purge_cached_urls!
         delete_failed_duplicates!
         update!(status: :deleted)
@@ -563,16 +593,32 @@ class MediaAsset < ApplicationRecord
 
     # Failed uploads keep their files, so delete the ones from earlier attempts to upload the same image too.
     def delete_failed_duplicates!
-      MediaAsset.failed.where(md5: md5).where.not(id: id).find_each do |asset|
-        next if asset.original.file_path == original.file_path
+      # This asset's own files were just deleted, and some storage managers fail when deleting a missing file.
+      excluded_paths = [self, *duplicates.live].flat_map(&:variants).map(&:file_path)
 
-        asset.delete_files!
+      duplicates.failed.find_each do |asset|
+        other_variants = asset.variants.reject { |variant| variant.file_path.in?(excluded_paths) }
+        next if other_variants.empty?
+
+        other_variants.each(&:delete_file!)
         asset.purge_cached_urls!
       end
     end
 
     def delete_files!
-      variants.each(&:delete_file!)
+      unshared_variants.each(&:delete_file!)
+    end
+
+    # Other uploads of the same image.
+    def duplicates #: MediaAsset::ActiveRecord_Relation
+      MediaAsset.where(md5: md5).excluding(self)
+    end
+
+    # The variants whose files aren't used by another upload of the same image. Failed uploads don't count, since their
+    # files are deleted along with the asset's.
+    def unshared_variants #: Array[Variant]
+      shared_paths = duplicates.live.flat_map(&:variants).map(&:file_path)
+      variants.reject { |variant| variant.file_path.in?(shared_paths) }
     end
 
     def distribute_files!(media_file, variants: self.variants)

@@ -36,6 +36,7 @@ class MediaFileUgoiraTest < ActiveSupport::TestCase
         "test/files/ugoira/ugoira-95239241-pixivtoolkit.zip" => [150, 150, "952e9401c2268a7cb32d668f5c7db82e"],
         "test/files/ugoira/ugoira-95239241-pixivutil2.zip" => [150, 150, "952e9401c2268a7cb32d668f5c7db82e"],
         "test/files/ugoira/ugoira-compressed.zip" => nil,
+        "test/files/ugoira/ugoira-zip64.zip" => nil,
         "test/files/ugoira/ugoira.zip" => nil,
       )
     end
@@ -53,6 +54,7 @@ class MediaFileUgoiraTest < ActiveSupport::TestCase
         "test/files/ugoira/ugoira-95239241-pixivtoolkit.zip" => [720, 720, "9384b649c7feccbedc332d4662eda097"],
         "test/files/ugoira/ugoira-95239241-pixivutil2.zip" => [720, 720, "9384b649c7feccbedc332d4662eda097"],
         "test/files/ugoira/ugoira-compressed.zip" => nil,
+        "test/files/ugoira/ugoira-zip64.zip" => nil,
         "test/files/ugoira/ugoira.zip" => nil,
       )
     end
@@ -477,6 +479,34 @@ class MediaFileUgoiraTest < ActiveSupport::TestCase
         end
       end
     end
+
+    should "be rejected without extracting it if only the end of the zip is in ZIP64 format" do
+      MediaFile::Ugoira.open("test/files/ugoira/ugoira-zip64.zip", frame_delays: [200] * 5) do |ugoira|
+        assert_equal("invalid zip file", ugoira.error)
+        assert_equal([], Dir.children(ugoira.tmpdir.path))
+      end
+    end
+
+    should "be rejected without extracting it if the ZIP64 end of the zip is inside the last frame" do
+      Danbooru::Tempfile.create(["danbooru-ugoira-zip64-", ".zip"]) do |file|
+        jpg = File.binread("test/files/jpg/test.jpg")
+        central_directory_size = 2 * (46 + "000000.jpg".size)
+        zip64_offset = 2 * (30 + "000000.jpg".size + jpg.size)
+        zip64_end = [0x06064b50, 44, 45, 45, 0, 0, 2, 2, central_directory_size, zip64_offset + 76].pack("VQ<vvVVQ<Q<Q<Q<")
+        zip64_locator = [0x07064b50, 0, zip64_offset, 1].pack("VVQ<V")
+        write_raw_zip(file, [{ name: "000000.jpg", data: jpg }, { name: "000001.jpg", data: jpg + zip64_end + zip64_locator }])
+
+        # Replace the fields in the normal end record with placeholders, so rubyzip looks for the ZIP64 record instead.
+        zip = File.binread(file.path)
+        zip[-18, 16] = "\xff".b * 16
+        File.binwrite(file.path, zip)
+
+        MediaFile.open(file.path, frame_delays: [100, 100]) do |ugoira|
+          assert_equal("invalid zip file", ugoira.error)
+          assert_equal([], Dir.children(ugoira.tmpdir.path))
+        end
+      end
+    end
   end
 
   context "a ugoira zip with an invalid structure" do
@@ -632,6 +662,36 @@ class MediaFileUgoiraTest < ActiveSupport::TestCase
       end
     end
 
+    should "be rejected without extracting it if there is a data descriptor before a frame" do
+      Danbooru::Tempfile.create(["danbooru-ugoira-", ".zip"]) do |file|
+        jpg = File.binread("test/files/jpg/test.jpg")
+        write_raw_zip(file, [{ name: "000000.jpg", data: jpg }, { name: "000001.jpg", data: jpg }])
+
+        # rubyzip skips the 16 byte data descriptor, so the second frame is really 16 bytes after its offset in the
+        # central directory.
+        zip = File.binread(file.path)
+        zip[-6, 4] = [zip[-6, 4].unpack1("V") + 16].pack("V")
+        zip.insert(30 + "000000.jpg".size + jpg.size, [0x08074b50, 0, 0, 0].pack("V4"))
+        File.binwrite(file.path, zip)
+
+        MediaFile.open(file.path, frame_delays: [100, 100]) do |ugoira|
+          assert_equal("invalid zip file", ugoira.error)
+          assert_equal([], Dir.children(ugoira.tmpdir.path))
+        end
+      end
+    end
+
+    should "say which file types are allowed for a frame with an unsupported extension" do
+      Danbooru::Tempfile.create(["danbooru-ugoira-", ".zip"]) do |file|
+        jpg = File.binread("test/files/jpg/test.jpg")
+        write_raw_zip(file, [{ name: "000000.webp", data: jpg }, { name: "000001.webp", data: jpg }])
+
+        MediaFile.open(file.path, frame_delays: [100, 100]) do |ugoira|
+          assert_equal("file '000000.webp' has the wrong file extension (frames must be .jpg, .png, or .gif)", ugoira.error)
+        end
+      end
+    end
+
     should "truncate long file names in the error message" do
       Danbooru::Tempfile.create(["danbooru-ugoira-", ".zip"]) do |file|
         jpg = File.binread("test/files/jpg/test.jpg")
@@ -706,6 +766,19 @@ class MediaFileUgoiraTest < ActiveSupport::TestCase
           MediaFile.open(file.path) do |ugoira|
             assert_equal("unrecognized animation.json format", ugoira.error)
             assert_raises(MediaAsset::Error, "File is corrupt") { MediaAsset.validate_media_file!(ugoira, create(:user)) }
+          end
+        end
+      end
+    end
+
+    should "be rejected as corrupt if animation.json has no frame delays" do
+      ["{", "null", "[]", "\xff".b].each do |animation_json|
+        Danbooru::Tempfile.create(["danbooru-ugoira-", ".zip"]) do |file|
+          create_ugoira_zip(file, animation_json:)
+
+          MediaFile.open(file.path) do |ugoira|
+            error = assert_raises(MediaAsset::Error) { MediaAsset.validate_media_file!(ugoira, create(:user)) }
+            assert_equal("File is corrupt", error.message)
           end
         end
       end

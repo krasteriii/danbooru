@@ -24,9 +24,21 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
           post_auth iqdb_queries_path, @user, params: { search: { file: file }}
 
           assert_response :success
-          assert_select "#notice", text: /The file couldn't be processed/
+          assert_select "#notice", text: /File couldn't be processed/
           assert_nothing_raised { Danbooru.config.storage_manager.open("/trash/quarantine/ecef68c44edb8a0d6a3070b5f8e8ee76.jpg") }
         end
+      end
+
+      should "show and log an error for a file that takes too long to process" do
+        ExifTool.any_instance.stubs(:metadata).raises(ExternalCommand::TimeoutError, "exiftool timed out after 60 seconds")
+        Rails.logger.stubs(:error)
+        Rails.logger.expects(:error).with { |message| message.include?("exiftool timed out after 60 seconds") }
+
+        file = Rack::Test::UploadedFile.new(Rails.root.join("test/files/jpg/test.jpg"))
+        post_auth iqdb_queries_path, @user, params: { search: { file: file }}
+
+        assert_response :success
+        assert_select "#notice", text: /File took too long to process/
       end
 
       should "delete the temp files when searching for a video" do
@@ -242,7 +254,7 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
 
           assert_response :success
           assert_select ".post-gallery", /No posts found/
-          assert_select "#notice", /failed with code 591/
+          assert_select "#notice", "Couldn't download the file from 0.0.0.0 (connection failed)"
         end
 
         should "return an error if the url is a webpage from an unsupported site" do
@@ -312,9 +324,27 @@ class IqdbQueriesControllerTest < ActionDispatch::IntegrationTest
           assert_response 403
           assert_not_requested(:post, %r{localhost:5588/query})
         end
+
+        should "find nothing for a Flash post" do
+          @flash_post = as(@user) { create(:post, file_ext: "swf", media_asset: build(:media_asset, file_ext: "swf")) }
+
+          get_auth iqdb_queries_path, @user, params: { post_id: @flash_post.id }
+
+          assert_response :success
+          assert_select ".post-gallery", /No posts found/
+        end
       end
 
       context "with a media_asset_id parameter" do
+        should "find nothing for a Flash file" do
+          @media_asset = create(:media_asset, file_ext: "swf")
+
+          get_auth iqdb_queries_path, @user, params: { search: { media_asset_id: @media_asset.id }}
+
+          assert_response :success
+          assert_select ".post-gallery", /No posts found/
+        end
+
         should "not search for a media asset the user can't see" do
           @post.update_columns(is_banned: true) # rubocop:disable Rails/SkipsModelValidations
 
