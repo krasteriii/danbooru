@@ -260,6 +260,7 @@ class DTextTest < ActiveSupport::TestCase
 
         html = Nokogiri::HTML5.fragment(format_text("!asset ##{image.id}: [b]caption[/b]", media_embeds: true))
         assert_equal("/media_assets/#{image.id}", html.at(".media-embed-image a")["href"])
+        assert_equal("/danbooru/media_assets/#{image.id}", Nokogiri::HTML5.fragment(format_text("!asset ##{image.id}", media_embeds: true, base_url: "/danbooru")).at(".media-embed-image a")["href"])
         assert_equal(image.variant(:"720x720").file_url, html.at(".media-embed-image img")["src"])
         assert_equal("<strong>caption</strong>", html.at(".media-embed-caption").inner_html.strip)
 
@@ -307,6 +308,17 @@ class DTextTest < ActiveSupport::TestCase
       should "parse wiki links correctly when using a relative base_url" do
         create(:tag, name: "bkub", category: Tag.categories.artist, post_count: 42)
         assert_match(/tag-type-#{Tag.categories.artist}/, format_text("[[bkub]]", base_url: "/danbooru"))
+      end
+
+      should "colorize direct links to wiki pages like wiki links" do
+        Danbooru.config.stubs(:canonical_url).returns("https://danbooru.donmai.us")
+        create(:tag, name: "cat_(animal)", category: Tag.categories.copyright, post_count: 42)
+        create(:wiki_page, title: "cat_(animal)")
+
+        html = format_text("[[cat (animal)]]")
+        assert_match(/tag-type-#{Tag.categories.copyright}/, html)
+        assert_no_match(/does-not-exist/, html)
+        assert_equal(html.sub("cat (animal)", "cat_(animal)"), format_text("https://danbooru.donmai.us/wiki_pages/cat_%28animal%29"))
       end
 
       should "convert direct links to short links" do
@@ -362,6 +374,13 @@ class DTextTest < ActiveSupport::TestCase
 
         assert_equal('<p><a class="dtext-link dtext-wiki-link dtext-wiki-does-not-exist dtext-tag-does-not-exist" href="/wiki_pages/no_tag" title="This wiki page does not exist">no tag</a></p>', format_text("[[no tag]]"))
         assert_equal('<p><a class="dtext-link dtext-wiki-link tag-type-0 dtext-wiki-does-not-exist dtext-tag-empty" href="/wiki_pages/empty_tag" title="This wiki page does not exist">empty tag</a></p>', format_text("[[empty tag]]"))
+      end
+
+      should "show the URL of wiki links with invisible text" do
+        assert_equal("/wiki_pages/_", DText.parse_html(format_text("https://danbooru.donmai.us/wiki_pages/%20", domain: "danbooru.donmai.us")).text)
+        assert_equal("/wiki_pages/%E3%80%80", DText.parse_html(format_text("https://danbooru.donmai.us/wiki_pages/%E3%80%80", domain: "danbooru.donmai.us")).text)
+        assert_equal("/wiki_pages/%E2%80%8B", DText.parse_html(format_text("https://danbooru.donmai.us/wiki_pages/%E2%80%8B", domain: "danbooru.donmai.us")).text)
+        assert_equal("/wiki_pages/touhou", DText.parse_html(format_text("[[touhou|\u200B]]")).text)
       end
 
       should "not mark links to a section of an existing wiki page as broken" do
@@ -514,6 +533,17 @@ class DTextTest < ActiveSupport::TestCase
         assert_equal(["foo"], DText.new("[[foo]] [[FOO]").wiki_titles)
       end
 
+      should "ignore links to blank titles" do
+        assert_equal([], DText.new("[[_]]").wiki_titles)
+        assert_equal([], DText.new("[[~~]]").wiki_titles)
+        assert_equal([], DText.new("[[_~]]").wiki_titles)
+        assert_equal([], DText.new("[[\u200B]]").wiki_titles)
+        assert_equal([], DText.new("https://danbooru.donmai.us/wiki_pages/%20", domain: "danbooru.donmai.us").wiki_titles)
+        assert_equal([], DText.new("https://danbooru.donmai.us/wiki_pages/%E3%80%80", domain: "danbooru.donmai.us").wiki_titles)
+        assert_equal([], DText.new("https://danbooru.donmai.us/wiki_pages/%E2%80%8B", domain: "danbooru.donmai.us").wiki_titles)
+        assert_equal([], DText.new("https://danbooru.donmai.us/wiki_pages/%7E%7E", domain: "danbooru.donmai.us").wiki_titles)
+      end
+
       should "parse wiki links correctly when using a relative base url" do
         create(:tag, name: "bkub", category: Tag.categories.artist)
 
@@ -545,6 +575,14 @@ class DTextTest < ActiveSupport::TestCase
         ]
 
         assert_equal(links, DText.new(dtext).external_links)
+      end
+
+      should "add the site's protocol to links without one" do
+        Danbooru.config.stubs(:canonical_url).returns("https://danbooru.donmai.us")
+        assert_equal(["https://test1.com", "https://test2.com"], DText.new('"test"://test1.com [url]//test2.com[/url]').external_links)
+
+        Danbooru.config.stubs(:canonical_url).returns("http://danbooru.test")
+        assert_equal(["http://test1.com", "http://test2.com"], DText.new('"test"://test1.com [url]//test2.com[/url]').external_links)
       end
     end
 

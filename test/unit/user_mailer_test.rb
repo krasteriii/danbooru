@@ -72,10 +72,10 @@ class UserMailerTest < ActionMailer::TestCase
       end
 
       should "link to the site's own pages with full URLs" do
-        dmail = create(:dmail, owner: @user, to: @user, body: 'post #1 "posts":/posts')
+        dmail = create(:dmail, owner: @user, to: @user, body: 'post #1 "posts":/posts [url]/posts[/url]')
         html = UserMailer.dmail_notice(dmail).body.to_s.parse_html
 
-        assert_equal([Routes.post_url(1), Routes.posts_url], html.css(".prose a").pluck("href"))
+        assert_equal([Routes.post_url(1), Routes.posts_url, Routes.posts_url], html.css(".prose a").pluck("href"))
       end
 
       should "use full URLs for artist links and links inside tag request embeds" do
@@ -140,12 +140,77 @@ class UserMailerTest < ActionMailer::TestCase
       end
     end
 
+    context "password_change_notice method" do
+      should "tell the user their password changed, with a link to reset it" do
+        mail = UserMailer.password_change_notice(@user)
+
+        assert_equal([@user.email_address.address], mail.to)
+        assert_includes(mail.body.to_s.parse_html.css("a").pluck("href"), Routes.password_reset_url)
+        assert_includes(mail.body.to_s, Danbooru.config.contact_email)
+        assert_emails(1) { mail.deliver_now }
+      end
+
+      should "not fail for a user without an email address" do
+        mail = UserMailer.password_change_notice(create(:user))
+        assert_emails(0) { mail.deliver_now }
+      end
+    end
+
+    context "account_change_notice method" do
+      should "say what changed, and link to the change password page and the account history" do
+        mail = UserMailer.account_change_notice(@user, "totp_disable")
+        links = mail.body.to_s.parse_html.css("a").pluck("href")
+
+        assert_equal([@user.email_address.address], mail.to)
+        assert_equal("Two-factor authentication was disabled on your #{Danbooru.config.app_name} account", mail.subject)
+        assert_includes(mail.body.to_s, "Two-factor authentication was disabled")
+        assert_includes(links, Routes.edit_password_url)
+        assert_includes(links, Routes.user_user_events_url(@user))
+        assert_emails(1) { mail.deliver_now }
+      end
+
+      should "not fail for a user without an email address" do
+        mail = UserMailer.account_change_notice(create(:user), "api_key_create")
+        assert_emails(0) { mail.deliver_now }
+      end
+    end
+
+    context "email_change_notice method" do
+      should "tell the old address about the change without revealing the new address" do
+        @user.email_address.update!(address: "new@gmail.com")
+        mail = UserMailer.email_change_notice(@user, UserMailer.encrypt_address("old@gmail.com"))
+        links = mail.body.to_s.parse_html.css("a").pluck("href")
+
+        assert_equal(["old@gmail.com"], mail.to)
+        assert_includes(mail.body.to_s, @user.name)
+        assert_includes(links, Routes.edit_password_url)
+        assert_includes(links, Routes.edit_user_email_url(@user))
+        assert_includes(mail.body.to_s, Danbooru.config.contact_email)
+        assert_not_includes(mail.encoded, "new@gmail.com")
+        assert_emails(1) { mail.deliver_now }
+      end
+    end
+
     context "login_verification method" do
       should "send a link that verifies the login" do
         @user_event = create(:user_event, user: @user, category: :login_pending_verification)
         mail = UserMailer.login_verification(@user_event)
         assert_emails(1) { mail.deliver_now }
         assert_match("/login_verification/new?signed_login_event=", mail.body.to_s)
+        assert_match(%r{href="http://[^"]*/password_reset"}, mail.body.to_s)
+      end
+
+      should "say the login is from a new location unless the user has to verify every login" do
+        Danbooru.config.stubs(:require_2fa_for_approvers?).returns(true)
+        Danbooru.config.stubs(:mail_delivery_url).returns("smtp://localhost")
+
+        mail = UserMailer.login_verification(create(:user_event, user: create(:builder_user), category: :login_pending_verification))
+        assert_equal("Verify login from new location", mail.subject)
+        assert_match(/from a new location/, mail.body.to_s)
+
+        mail = UserMailer.login_verification(create(:user_event, user: create(:approver_user), category: :login_pending_verification))
+        assert_equal("Verify your login", mail.subject)
+        assert_no_match(/new location/, mail.body.to_s)
       end
     end
 

@@ -37,6 +37,16 @@ class PasswordsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "update action" do
+      should "not change the password to a password that was in a data breach" do
+        Danbooru.config.stubs(:pwned_passwords_enabled?).returns(true)
+
+        put_auth user_password_path(@user), @user, params: { user: { current_password: "12345678", password: "password", password_confirmation: "password" }}
+
+        assert_response :success
+        assert_match(/Password has appeared in a data breach/, response.body)
+        assert_equal(@user, @user.reload.authenticate_password("12345678"))
+      end
+
       should "update the password when given a valid old password" do
         put_auth user_password_path(@user), @user, params: { user: { current_password: "12345678", password: "abcdefgh", password_confirmation: "abcdefgh" }}
 
@@ -44,6 +54,38 @@ class PasswordsControllerTest < ActionDispatch::IntegrationTest
         assert_equal(false, @user.reload.authenticate_password("12345678"))
         assert_equal(@user, @user.authenticate_password("abcdefgh"))
         assert_equal(true, @user.user_events.password_change.exists?(login_session_id: @user.login_sessions.last.login_id))
+      end
+
+      should "email the user when their password is changed" do
+        create(:email_address, user: @user, address: "bob@ogres.net")
+        perform_enqueued_jobs(only: MailDeliveryJob) do
+          put_auth user_password_path(@user), @user, params: { user: { current_password: "12345678", password: "abcdefgh", password_confirmation: "abcdefgh" }}
+        end
+
+        assert_redirected_to @user
+        assert_equal([["bob@ogres.net"]], ActionMailer::Base.deliveries.map(&:to))
+        assert_match(/password was changed/, ActionMailer::Base.deliveries.last.subject)
+      end
+
+      should "limit the number of password change emails sent to an account" do
+        create(:email_address, user: @user, is_verified: false)
+        login_as(@user)
+        Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+
+        5.times do
+          put user_password_path(@user), params: { user: { current_password: "12345678", password: "12345678", password_confirmation: "12345678" }}
+          assert_redirected_to @user
+        end
+
+        assert_enqueued_emails 3
+      end
+
+      should "not email the user when the password isn't changed" do
+        create(:email_address, user: @user)
+        put_auth user_password_path(@user), @user, params: { user: { current_password: "12345678", password: "abcdefgh", password_confirmation: "wrong" }}
+
+        assert_response :success
+        assert_no_enqueued_emails
       end
 
       should "revoke the user's other login sessions" do

@@ -242,6 +242,28 @@ class PasswordResetsControllerTest < ActionDispatch::IntegrationTest
           assert_nil(session[:last_authenticated_at])
         end
 
+        should "log in an approver and make them enable 2FA when 2FA is required" do
+          Danbooru.config.stubs(:require_2fa_for_approvers?).returns(true)
+          @approver = create(:approver_user)
+
+          put password_reset_path(user: { signed_id: @approver.generate_token_for(:password_reset), password: "password", password_confirmation: "password" })
+          assert_equal(@approver.id, session[:user_id])
+
+          follow_redirect!
+          assert_redirected_to edit_user_totp_path(@approver)
+        end
+
+        should "email the user when their password is reset" do
+          create(:email_address, user: @user, address: "bob@ogres.net")
+          perform_enqueued_jobs(only: MailDeliveryJob) do
+            put password_reset_path(user: { signed_id: @user.generate_token_for(:password_reset), password: "xxxxxxx1", password_confirmation: "xxxxxxx1" })
+          end
+
+          assert_redirected_to @user
+          assert_equal([["bob@ogres.net"]], ActionMailer::Base.deliveries.map(&:to))
+          assert_match(/password was changed/, ActionMailer::Base.deliveries.last.subject)
+        end
+
         should "revoke the user's existing login sessions" do
           @old_session = create(:login_session, user: @user)
           put password_reset_path(user: { signed_id: @user.generate_token_for(:password_reset), password: "password", password_confirmation: "password" })
@@ -251,10 +273,23 @@ class PasswordResetsControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, @user.login_sessions.find_by!(login_id: session[:login_id]).active?)
         end
 
+        should "not change the user's password to a password that was in a data breach" do
+          Danbooru.config.stubs(:pwned_passwords_enabled?).returns(true)
+
+          put password_reset_path(user: { signed_id: @user.generate_token_for(:password_reset), password: "password", password_confirmation: "password" })
+
+          assert_response :success
+          assert_match(/Password has appeared in a data breach/, response.body)
+          assert_nil(session[:user_id])
+          assert_equal(true, @user.reload.authenticate_password("old_password").present?)
+          assert_equal(false, @user.user_events.password_reset.exists?)
+        end
+
         should "not change the user's password when the passwords don't match" do
           put password_reset_path(user: { signed_id: @user.generate_token_for(:password_reset), password: "password", password_confirmation: "wrong" })
 
           assert_response :success
+          assert_no_enqueued_emails
           assert_nil(session[:user_id])
           assert_equal(false, @user.reload.authenticate_password("password").present?)
           assert_equal(false, @user.user_events.login.exists?)

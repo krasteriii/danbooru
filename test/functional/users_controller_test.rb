@@ -58,28 +58,20 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_select "tbody tr", text: /Banned/
       end
 
-      should "show moderators the IPs of lower-level users" do
+      should "not show last IPs to moderators" do
         @user.update!(last_ip_addr: "8.8.8.8")
-        @uploader.update!(last_ip_addr: "2600:1700::1234")
-        @other_mod = create(:moderator_user, last_ip_addr: "1.1.1.1")
         get_auth users_path, @mod_user
 
         assert_response :success
-        assert_select "tr[data-id='#{@user.id}'] td.ip-column a[href='#{user_events_path(search: { ip_addr: "8.8.8.0/24" })}']", text: "8.8.8.8"
-        assert_select "tr[data-id='#{@user.id}'] td.ip-column a[href='#{ip_address_path("8.8.8.8")}']"
-        assert_select "tr[data-id='#{@uploader.id}'] td.ip-column a[title='2600:1700::1234']", text: "2600:1700::/64"
-        assert_select "tr[data-id='#{@mod_user.id}'] td.ip-column a", text: "127.0.0.1"
-        assert_select "tr[data-id='#{@other_mod.id}'] td.ip-column a", count: 0
+        assert_select "tr[data-id='#{@user.id}']", count: 1
+        assert_no_match(/8\.8\.8\./, response.body)
       end
 
-      should "not show IPs or last seen times to regular users" do
-        @user.update!(last_ip_addr: "8.8.8.8")
+      should "not show last seen times to regular users" do
         get_auth users_path, @user
 
         assert_response :success
-        assert_select "td.ip-column", count: 0
         assert_select "td.last-seen-column", count: 0
-        assert_no_match(/8\.8\.8\.8/, response.body)
       end
 
       should "only link to actions the current user can take" do
@@ -591,6 +583,13 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_equal("max-age=#{10.years.to_i}, private", response.headers["Cache-Control"])
       end
 
+      should "let approvers without 2FA load their custom CSS" do
+        Danbooru.config.stubs(:require_2fa_for_approvers?).returns(true)
+        get_auth custom_style_users_path(format: "css"), create(:approver_user, custom_style: "span { color: red; }")
+
+        assert_response :success
+      end
+
       should "be linked unless the css param is false" do
         @user.update!(custom_style: "span { color: red; }")
 
@@ -719,36 +718,42 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_equal(false, response.parsed_body.key?("backup_codes"))
       end
 
-      should "show the last_ip_addr to mods" do
+      should "not show last IPs to staff in the API" do
+        admin = create(:admin_user)
         user = create(:user, last_ip_addr: "1.2.3.4")
-        get_auth user_path(user), create(:mod_user), as: :json
+        post = create(:post, uploader: user)
 
+        get_auth user_path(user), admin, as: :json
         assert_response :success
-        assert_equal("1.2.3.4", response.parsed_body["last_ip_addr"])
+        assert_equal(false, response.parsed_body.key?("last_ip_addr"))
+
+        get_auth users_path(search: { id: user.id }, only: "id,last_ip_addr"), admin, as: :json
+        assert_response :success
+        assert_equal([{ "id" => user.id }], response.parsed_body)
+
+        get_auth post_path(post, only: "id,uploader[id,last_ip_addr]"), admin, as: :json
+        assert_response :success
+        assert_equal({ "id" => post.id, "uploader" => { "id" => user.id }}, response.parsed_body)
       end
 
-      should "show mods their own last_ip_addr" do
-        mod = create(:mod_user)
-        get_auth user_path(mod), mod, as: :json
+      should "show the last IP of lower-level users to mods on the profile page" do
+        user = create(:user, last_ip_addr: "1.2.3.4")
+        get_auth user_path(user), create(:mod_user)
 
         assert_response :success
-        assert_equal(mod.reload.last_ip_addr.to_s, response.parsed_body["last_ip_addr"])
+        assert_select "a[href='#{ip_address_path("1.2.3.4")}']", text: "1.2.3.4"
       end
 
-      should "not show the last_ip_addr of a superadmin to admins" do
+      should "not show the last IP of a superadmin to admins" do
         superadmin = create(:superadmin_user, last_ip_addr: "1.2.3.4")
-        get_auth user_path(superadmin), create(:admin_user), as: :json
+        get_auth user_path(superadmin), create(:admin_user)
 
         assert_response :success
-        assert_nil(response.parsed_body["last_ip_addr"])
+        assert_no_match(/1\.2\.3\.4/, response.body)
       end
 
-      should "not show the last_ip_addr of users of the same or higher level to mods" do
+      should "not show the last IP of users of the same or higher level to mods" do
         [create(:mod_user, last_ip_addr: "1.2.3.4"), create(:admin_user, last_ip_addr: "1.2.3.4")].each do |user|
-          get_auth user_path(user), create(:mod_user), as: :json
-          assert_response :success
-          assert_nil(response.parsed_body["last_ip_addr"])
-
           get_auth user_path(user), create(:mod_user)
           assert_response :success
           assert_no_match(/1\.2\.3\.4/, response.body)
@@ -873,11 +878,11 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           create(:email_address, user: @user)
         end
 
-        should "show the email address to the user themselves" do
+        should "not show the email address to the user themselves" do
           get_auth user_path(@user), @user
 
           assert_response :success
-          assert_select ".user-email-address", count: 1
+          assert_select ".user-email-address", count: 0
         end
 
         should "show the email address to mods" do
@@ -1038,6 +1043,28 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         end
       end
 
+      should "not create a user with a password that was in a data breach" do
+        Danbooru.config.stubs(:pwned_passwords_enabled?).returns(true)
+
+        assert_no_difference("User.count") do
+          post users_path, params: { user: { name: "xxx", password: "password", password_confirmation: "password" }}
+        end
+
+        assert_response :success
+        assert_match(/Password has appeared in a data breach/, response.body)
+      end
+
+      should "create a user if the data breach check fails" do
+        Danbooru.config.stubs(:pwned_passwords_enabled?).returns(true)
+        stub_request(:get, "https://api.pwnedpasswords.com/range/5BAA6").to_timeout
+
+        assert_difference("User.count", 1) do
+          post users_path, params: { user: { name: "xxx", password: "password", password_confirmation: "password" }}
+        end
+
+        assert_redirected_to User.last
+      end
+
       should "return an error instead of 500 for missing or invalid user params" do
         assert_no_difference("User.count") do
           post users_path, as: :json
@@ -1180,6 +1207,48 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
           post_auth users_path, @user, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1" }}
 
           assert_response 403
+        end
+      end
+
+      context "when new users are Restricted by default" do
+        setup do
+          Danbooru.config.stubs(:new_user_level).returns("Restricted")
+        end
+
+        should "create a Restricted user who can verify their email to become a Member" do
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1", email_address: { address: "webmaster@danbooru.donmai.us" }}}
+
+          user = User.last
+          assert_redirected_to user
+          assert_equal("xxx", user.name)
+          assert_equal(User::Levels::RESTRICTED, user.level)
+
+          user.email_address.update!(address: "test@gmail.com")
+          get verify_user_email_path(user, email_verification_key: user.email_address.verification_key)
+          assert_equal(User::Levels::MEMBER, user.reload.level)
+        end
+
+        should "not tell the user that they signed up from a proxy" do
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1", email_address: { address: "webmaster@danbooru.donmai.us" }}}
+          user = User.last
+
+          get user_path(user)
+          assert_select "#verify-account-notice", text: /You must verify your account/
+          assert_select "#verify-account-notice", text: /proxy/, count: 0
+
+          get verify_user_email_path(user)
+          assert_select "#a-verify", text: /Your account is restricted/
+          assert_select "#a-verify", text: /proxy/, count: 0
+        end
+
+        should "not tell the user to verify their account if self-verification is disabled" do
+          Danbooru.config.stubs(:self_verification_enabled?).returns(false)
+          post users_path, params: { user: { name: "xxx", password: "xxxxxxx1", password_confirmation: "xxxxxxx1", email_address: { address: "webmaster@danbooru.donmai.us" }}}
+          user = User.last
+
+          get user_path(user)
+          assert_select "#verify-account-notice", text: /A moderator must approve your account/
+          assert_select "#verify-account-notice a[href=?]", verify_user_email_path(user), count: 0
         end
       end
 

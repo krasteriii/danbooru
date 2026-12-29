@@ -244,6 +244,36 @@ module Danbooru
       true
     end
 
+    # If true, users at the Approver level or above must enable two-factor authentication before they can use the site,
+    # and can't disable it. Until they enable it, every page redirects to the 2FA setup page, and their API keys don't
+    # work. If `mail_delivery_url` is set, they also have to verify every login by email, and can't log in without a working
+    # email address. Disabled by default in development and testing.
+    def require_2fa_for_approvers?
+      !Rails.env.local?
+    end
+
+    # If true, reject new passwords that have appeared in data breaches on other sites, by checking them against the
+    # Pwned Passwords API (https://haveibeenpwned.com/API/v3#PwnedPasswords) when a user's password is set.
+    # Only the first 5 characters of the password's SHA-1 hash are sent to the API. If the API is down or slow, the
+    # password is allowed. Disabled during testing.
+    def pwned_passwords_enabled?
+      !Rails.env.test?
+    end
+
+    # The level of new signups, e.g. "Member" or "Restricted". Restricted users can't upload, comment, edit, or post on
+    # the forum until they verify an email address from a well-known provider, which makes them a Member, so sending
+    # emails must be set up (see `mail_delivery_url`). Suspicious signups are always Restricted if
+    # `new_user_verification?` is enabled.
+    def new_user_level
+      "Member"
+    end
+
+    # Whether Restricted users can become Members by verifying their email address. If false, a moderator has to promote
+    # them instead.
+    def self_verification_enabled?
+      true
+    end
+
     # An array of regexes containing disallowed usernames.
     def user_name_blacklist
       []

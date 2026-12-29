@@ -114,7 +114,9 @@ class User < ApplicationRecord
   }, suffix: true, validate: { if: -> { new_record? || theme_changed? }}
 
   attr_reader :password
-  attr_accessor :request # The HTTP request, used during signup.
+  # request: The HTTP request, used during signup.
+  # allow_insecure_password: If true, allow passwords that were in a data breach.
+  attr_accessor :request, :allow_insecure_password
 
   normalizes :blacklisted_tags, with: ->(string) { string.to_s.lines.map(&:strip).join("\n").strip }
   normalizes :favorite_tags, with: ->(string) { string.normalize_whitespace.strip }
@@ -134,6 +136,7 @@ class User < ApplicationRecord
   validates :comment_threshold, numericality: { only_integer: true, in: -100..5, message: "must be a whole number between -100 and 5" }, if: -> { new_record? || comment_threshold_changed? }
   validates :level, inclusion: { in: User::Levels.constants.map { |c| User::Levels.const_get(c) }}, if: :level_changed?
   validates :level, exclusion: { in: [User::Levels::ANONYMOUS] }, if: :level_changed?
+  validates :password, password: true, if: -> { !allow_insecure_password && bcrypt_password_hash_changed? }
   validate :validate_enable_private_favorites, on: :update
   validate :validate_blacklisted_tags, if: :blacklisted_tags_changed?
   validate :validate_favorite_tags, if: :favorite_tags_changed?
@@ -348,6 +351,7 @@ class User < ApplicationRecord
           false
         elsif update(password: new_password, password_confirmation: password_confirmation.to_s, totp_last_used_at: totp_timestamp || totp_last_used_at)
           UserEvent.create_from_request!(self, :password_reset, request)
+          send_password_change_notice(request)
           login_sessions.active.find_each(&:revoke!)
           verify_backup_code!(verification_code) unless totp_verified
           true
@@ -377,12 +381,22 @@ class User < ApplicationRecord
           false
         elsif update(password: new_password, password_confirmation: password_confirmation.to_s, totp_last_used_at: totp_timestamp || totp_last_used_at)
           UserEvent.create_from_request!(self, :password_change, request)
+          send_password_change_notice(request)
           login_sessions.active.where.not(login_id: request.session[:login_id]).find_each(&:revoke!)
           true
         else
           false
         end
       end
+    end
+
+    # Email the user when their password is changed or reset.
+    #
+    # @rbs request: ActionDispatch::Request -- The HTTP request.
+    def send_password_change_notice(request)
+      # Limit emails per account, so someone who signs up with another person's address can't flood their inbox.
+      limited = RateLimiter.new("password_changes:email", [cache_key], rate: 1.0 / 10.minutes, burst: 3).limited?
+      UserMailer.with_request(request).password_change_notice(self).deliver_later unless limited
     end
   end
 
@@ -432,7 +446,7 @@ class User < ApplicationRecord
       user_events.authorized.exists?(["ip_addr <<= ?", ip_addr.subnet.to_s])
     end
 
-    # Send the user a login verification email when they try to login from a new location.
+    # Send the user a login verification email when they have to verify a login.
     #
     # @rbs request: ActionDispatch::Request -- The HTTP request of the login attempt that triggered this email.
     # @rbs user_event: UserEvent -- The user event that triggered this email.
@@ -484,9 +498,11 @@ class User < ApplicationRecord
 
         if secret.nil?
           UserEvent.create_from_request!(self, :totp_disable, request)
+          send_account_change_notice("totp_disable", request)
           update!(backup_codes: nil)
         else
           UserEvent.create_from_request!(self, totp_secret_before_last_save.nil? ? :totp_enable : :totp_update, request)
+          send_account_change_notice("totp_update", request) unless totp_secret_before_last_save.nil?
           generate_backup_codes!(request)
           login_sessions.active.where.not(login_id: request.session[:login_id]).find_each(&:revoke!)
         end
@@ -528,6 +544,18 @@ class User < ApplicationRecord
     # @raise [RateLimiter::RateLimitError] If the account has made too many attempts.
     def limit_2fa_attempts!
       RateLimiter.build(action: "users:verify_2fa", user: self, rate: 1.0 / 30.minutes, burst: 10).limit!
+    end
+
+    # True if the user can't use the site without enabling 2FA.
+    def requires_2fa? #: bool
+      is_approver? && Danbooru.config.require_2fa_for_approvers?.to_s.truthy?
+    end
+
+    # True if the user has to verify every login by email, even from a known location, because they must enable 2FA but
+    # haven't yet, and whoever logs in first gets to set it up. False if the site can't send email, since then nobody
+    # could verify their login.
+    def must_verify_every_login? #: bool
+      requires_2fa? && !has_2fa? && Danbooru.config.mail_delivery_url.present?
     end
 
     # True if the user has 2FA enabled.
@@ -727,6 +755,18 @@ class User < ApplicationRecord
 
     def can_receive_email?(require_verified_email: true)
       email_address.present? && email_address.is_deliverable? && (email_address.is_verified? || !require_verified_email)
+    end
+
+    # Email the user when their 2FA is changed or disabled, or an API key is created.
+    #
+    # @rbs change: String -- What changed. One of the keys in `UserMailer::ACCOUNT_CHANGES`.
+    # @rbs request: ActionDispatch::Request? -- The HTTP request.
+    def send_account_change_notice(change, request = nil)
+      return unless can_receive_email?(require_verified_email: false)
+
+      # Limit each type of change separately, so creating many API keys can't hide 2FA being disabled.
+      limited = RateLimiter.new("account_changes:#{change}:email", [cache_key], rate: 1.0 / 10.minutes, burst: 3).limited?
+      UserMailer.with_request(request).account_change_notice(self, change).deliver_later unless limited
     end
   end
 

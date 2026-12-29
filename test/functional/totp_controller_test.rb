@@ -82,6 +82,18 @@ class TOTPControllerTest < ActionDispatch::IntegrationTest
           assert_equal(true, @user.user_events.totp_enable.exists?(login_session_id: @user.login_sessions.last.login_id))
         end
 
+        should "email the user when 2FA is changed" do
+          @user = create(:user_with_2fa, email_address: build(:email_address, is_verified: false))
+          @totp = TOTP.new(username: @user.name)
+
+          perform_enqueued_jobs(only: MailDeliveryJob) do
+            put_auth user_totp_path(user_id: @user), @user, params: { totp: { signed_secret: @totp.signed_secret, verification_code: @totp.code }}, reauthenticate: true
+          end
+
+          assert_equal(1, ActionMailer::Base.deliveries.size)
+          assert_match(/authentication was changed/, ActionMailer::Base.deliveries.last.subject)
+        end
+
         should "allow a user with 2FA enabled to replace their 2FA secret" do
           @user = create(:user_with_2fa)
           @old_secret = @user.totp_secret
@@ -110,6 +122,25 @@ class TOTPControllerTest < ActionDispatch::IntegrationTest
           assert_empty(@user.backup_codes & [1, 2, 3])
           assert_equal(true, @other_session.reload.revoked?)
           assert_equal(true, @user.login_sessions.find_by!(login_id: session[:login_id]).active?)
+        end
+
+        should "let approvers with an invalid name enable 2FA before changing their name" do
+          Danbooru.config.stubs(:require_2fa_for_approvers?).returns(true)
+          @user = create(:approver_user)
+          login_as(@user, reauthenticate: true)
+          @user.update_columns(name: "foo__bar") # rubocop:disable Rails/SkipsModelValidations
+
+          get edit_user_totp_path(@user)
+          assert_response :success
+
+          @totp = TOTP.new(username: @user.name)
+          put user_totp_path(@user), params: { totp: { signed_secret: @totp.signed_secret, verification_code: @totp.code }}
+          follow_redirect!
+          assert_response :success
+          assert_select "#c-totp pre"
+
+          get posts_path
+          assert_redirected_to change_name_user_path(@user)
         end
 
         should "not allow the code used to enable 2FA to be used again" do
@@ -260,6 +291,48 @@ class TOTPControllerTest < ActionDispatch::IntegrationTest
         assert_nil(@user.totp_secret)
         assert_nil(@user.backup_codes)
         assert_equal(true, @user.user_events.totp_disable.exists?(login_session_id: @user.login_sessions.last.login_id))
+      end
+
+      should "not allow an approver to disable 2FA when it's required" do
+        Danbooru.config.stubs(:require_2fa_for_approvers?).returns(true)
+        @user = create(:approver_user, :with_2fa)
+        login_as(@user, reauthenticate: true)
+
+        get edit_user_totp_path(user_id: @user)
+        assert_response :success
+        assert_select "input[type=submit][value=Replace]"
+        assert_select "input[type=submit][value=Disable]", count: 0
+
+        delete user_totp_path(user_id: @user)
+        assert_response 403
+        assert_equal(true, @user.reload.has_2fa?)
+      end
+
+      should "email the user when 2FA is disabled" do
+        @user = create(:user_with_2fa, email_address: build(:email_address))
+
+        perform_enqueued_jobs(only: MailDeliveryJob) do
+          delete_auth user_totp_path(user_id: @user), @user, reauthenticate: true
+        end
+
+        assert_equal(1, ActionMailer::Base.deliveries.size)
+        assert_match(/authentication was disabled/, ActionMailer::Base.deliveries.last.subject)
+      end
+
+      should "limit emails about other changes, but still email the user when 2FA is disabled" do
+        @user = create(:user_with_2fa, email_address: build(:email_address))
+        login_as(@user, reauthenticate: true)
+        Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+
+        5.times { post api_keys_path, params: { api_key: { name: "blah" }} }
+        assert_equal(5, @user.api_keys.count)
+        assert_enqueued_emails 3
+
+        clear_enqueued_jobs
+        perform_enqueued_jobs(only: MailDeliveryJob) { delete user_totp_path(user_id: @user) }
+
+        assert_equal(false, @user.reload.has_2fa?)
+        assert_match(/authentication was disabled/, ActionMailer::Base.deliveries.sole.subject)
       end
 
       should "not allow a user to disable 2FA for another user" do
