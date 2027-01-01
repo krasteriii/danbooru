@@ -137,6 +137,7 @@ class User < ApplicationRecord
   validates :level, inclusion: { in: User::Levels.constants.map { |c| User::Levels.const_get(c) }}, if: :level_changed?
   validates :level, exclusion: { in: [User::Levels::ANONYMOUS] }, if: :level_changed?
   validates :password, password: true, if: -> { !allow_insecure_password && bcrypt_password_hash_changed? }
+  validates(*ACTIVE_BOOLEAN_ATTRIBUTES, boolean: true)
   validate :validate_enable_private_favorites, on: :update
   validate :validate_blacklisted_tags, if: :blacklisted_tags_changed?
   validate :validate_favorite_tags, if: :favorite_tags_changed?
@@ -1006,7 +1007,7 @@ class User < ApplicationRecord
     def search(params, current_user)
       q = search_attributes(params.except(:name), current_user: current_user)
 
-      parsed = parse_search_params!(params, name: :string, name_matches: :string, any_name_matches: :string, name_or_past_name_matches: :string, min_level: :integer, max_level: :integer)
+      parsed = parse_search_params!(params, name: :string, name_matches: :string, any_name_matches: :string, name_or_past_name_matches: :string, min_level: :integer, max_level: :integer, is_banned: :boolean)
       name = parsed[:name] || parsed[:name_matches]
 
       if name
@@ -1029,14 +1030,8 @@ class User < ApplicationRecord
         q = q.where(level: ..parsed[:max_level])
       end
 
-      if params[:is_banned].present?
-        if params[:is_banned].to_s.truthy?
-          q = q.bit_prefs_match(:is_banned, true)
-        elsif params[:is_banned].to_s.falsy?
-          q = q.bit_prefs_match(:is_banned, false)
-        else
-          raise Searchable::SearchError, "is_banned must be true or false"
-        end
+      if !parsed[:is_banned].nil?
+        q = q.bit_prefs_match(:is_banned, parsed[:is_banned])
       end
 
       if params[:current_user_first].to_s.truthy? && !current_user.is_anonymous?

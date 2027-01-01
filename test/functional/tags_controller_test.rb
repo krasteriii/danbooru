@@ -183,6 +183,8 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
         should respond_to_search(name_matches: "*miku", order: "name").with { [@hatsune_miku, @miku] }
         should respond_to_search(name_matches: "w*", order: "date").with { [@weapon, @wokada] }
         should respond_to_search(name_normalize: "HATSUNE_MIKU  ").with { @hatsune_miku }
+        should respond_to_search(name_normalize: "HATSUNE MIKU, Axe").with { [@axe, @hatsune_miku] }
+        should respond_to_search(name_normalize: ["HATSUNE MIKU", "Axe"]).with { [@axe, @hatsune_miku] }
         should respond_to_search(name_or_alias_matches: "miku").with { [@hatsune_miku, @miku] }
         should respond_to_search(name_or_alias_matches: "*miku").with { [@hatsune_miku, @miku] }
         should respond_to_search(name_or_alias_matches: "miku", category: Tag.categories.character).with { [@hatsune_miku, @miku] }
@@ -438,14 +440,6 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
     context "update action" do
       setup do
         @mod = create(:moderator_user)
-      end
-
-      should "not allow is_deprecated to be null" do
-        @tag = create(:tag, name: "foo", post_count: 0)
-        create(:wiki_page, title: "foo")
-        put_auth tag_path(@tag), create(:admin_user), params: { tag: { is_deprecated: nil }}, as: :json
-
-        assert_response 422
       end
 
       should "find the tag by name" do

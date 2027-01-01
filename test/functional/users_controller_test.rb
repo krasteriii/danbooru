@@ -28,6 +28,9 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
         get users_path, params: { search: { max_level: { a: "1" }}}, as: :json
         assert_response 422
+
+        get users_path, params: { search: { min_level: "1_000" }}, as: :json
+        assert_response 422
       end
 
       should "return 422 for invalid is_banned values" do
@@ -283,6 +286,8 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
       should respond_to_search(min_level: User::Levels::BUILDER).with { [@other_user, @mod_user, User.system] }
       should respond_to_search(name_matches: -> { @mod_user.name }).with { @mod_user }
       should respond_to_search(max_level: User::Levels::MEMBER).with { [@uploader, @user] }
+      should respond_to_search(min_level: "99999999999999999999").with { [] }
+      should respond_to_search(max_level: "-99999999999999999999").with { [] }
 
       should "order users by the number of note edits" do
         user1 = create(:user, note_update_count: 3, post_update_count: 10)
@@ -301,6 +306,10 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_equal([banned_user.id], response.parsed_body.pluck("id"))
 
         get users_path(search: { is_banned: false, max_level: User::Levels::MEMBER }), as: :json
+        assert_equal([@uploader.id, @user.id], response.parsed_body.pluck("id"))
+
+        get users_path, params: { search: { is_banned: false, max_level: User::Levels::MEMBER }}, as: :json
+        assert_response :success
         assert_equal([@uploader.id, @user.id], response.parsed_body.pluck("id"))
       end
 
@@ -579,20 +588,36 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
         freeze_time
 
-        responses = 5.times.map do |n|
+        responses = 10.times.map do |n|
           delete user_path(@user), params: { user: { password: "wrong#{n}" }}, headers: { REMOTE_ADDR: "1.2.#{n}.1" }
           response.status
         end
 
-        assert_equal([302, 302, 302, 302, 302], responses)
+        assert_equal([302] * 10, responses)
 
-        delete user_path(@user), params: { user: { password: "password" }}, headers: { REMOTE_ADDR: "1.2.5.1" }
+        delete user_path(@user), params: { user: { password: "password" }}, headers: { REMOTE_ADDR: "1.2.10.1" }
         assert_response 429
         assert_equal(false, @user.reload.is_deleted?)
 
         travel 10.minutes
-        delete user_path(@user), params: { user: { password: "password" }}, headers: { REMOTE_ADDR: "1.2.6.1" }
+        delete user_path(@user), params: { user: { password: "password" }}, headers: { REMOTE_ADDR: "1.2.11.1" }
         assert_redirected_to posts_path
+        assert_equal(true, @user.reload.is_deleted?)
+      end
+
+      should "rate limit superadmins deactivating other accounts separately from their own" do
+        superadmin = create(:superadmin)
+        login_as(superadmin, reauthenticate: true)
+        Danbooru.config.stubs(:rate_limits_enabled?).returns(true)
+        freeze_time
+        create(:rate_limit, action: "users:destroy", key: superadmin.cache_key, points: 0)
+
+        delete user_path(superadmin), params: { user: { password: "wrong" }}
+        assert_response 429
+
+        delete user_path(@user)
+        assert_redirected_to posts_path
+        assert_rate_limit("users:destroy:other", per_minute: 0.2, burst: 20)
         assert_equal(true, @user.reload.is_deleted?)
       end
 
