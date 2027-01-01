@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 class RateLimit < ApplicationRecord
-  scope :expired, -> { where(updated_at: ...1.hour.ago) }
+  # This must be longer than the slowest rate limit takes to refill. Otherwise, limits are reset early.
+  scope :expired, -> { where(updated_at: ...2.hours.ago) }
 
   def self.prune!
     expired.delete_all
@@ -24,8 +25,8 @@ class RateLimit < ApplicationRecord
     # (created_at, updated_at, action, keyN, points)
     values = keys.map.with_index { |_key, i| "(:now, :now, :action, :key#{i}, :limited, :points)" }
 
-    # Create or update the limit for each key. If a key is already out of points, charge it 1 second's worth of points
-    # instead of the cost of the call, down to a minimum.
+    # Create or update the limit for each key. If a key doesn't have enough points, charge it 1 second's worth of points
+    # instead of the cost of the call, if that's less, down to a minimum.
     #
     # https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT
     sql = <<~SQL.squish
@@ -34,13 +35,14 @@ class RateLimit < ApplicationRecord
       ON CONFLICT (action, key) DO UPDATE SET
         updated_at = :now,
         limited = LEAST(:burst, rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at))) - :cost < 0,
-        points =
-          CASE
-          WHEN rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at)) < 0 THEN
-            GREATEST(:minimum_points, LEAST(:burst, rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at))) - :rate)
-          ELSE
-            GREATEST(:minimum_points, LEAST(:burst, rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at))) - :cost)
-          END
+        points = GREATEST(
+          :minimum_points,
+          LEAST(:burst, rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at))) -
+            CASE
+            WHEN rate_limits.points + :rate * EXTRACT(epoch FROM (:now - rate_limits.updated_at)) < :cost THEN LEAST(:rate, :cost)
+            ELSE :cost
+            END
+        )
       RETURNING *
     SQL
 

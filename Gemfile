@@ -84,7 +84,7 @@ group :development do
   gem "steep", "~> 2.2", require: false
   gem "rbs_rails", "~> 0.13", require: false
   # gem 'meta_request'
-  gem "rack-mini-profiler", "~> 5"
+  gem "rack-mini-profiler", "~> 6"
   gem "stackprof", "~> 0.2"
   gem "flamegraph", "~> 0.9"
   gem "memory_profiler", "~> 1"
@@ -99,7 +99,7 @@ group :test do
   gem "shoulda-context", "~> 2"
   gem "shoulda-matchers", "~> 8"
   gem "factory_bot", "~> 6"
-  gem "mocha", "~> 3", require: "mocha/minitest"
+  gem "mocha", "~> 4", require: "mocha/minitest"
   gem "simplecov", "~> 1", require: false
   gem "simplecov-cobertura", "~> 4", require: false
   gem "minitest", "~> 6"
@@ -107,7 +107,7 @@ group :test do
   gem "mock_redis", "~> 0"
   gem "capybara", "~> 3"
   gem "capybara-playwright-driver", "~> 0.5"
-  gem "playwright-ruby-client", "1.65.1", require: false
+  gem "playwright-ruby-client", "1.66.0", require: false
   gem "vcr", "~> 6", require: false
   gem "webmock", "~> 6", require: false
 end
