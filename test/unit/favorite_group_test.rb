@@ -185,6 +185,14 @@ class FavoriteGroupTest < ActiveSupport::TestCase
       assert_equal(true, favgroup.update(is_public: false))
     end
 
+    should "keep favgroups private when the creator is demoted from Gold" do
+      favgroup = create(:private_favorite_group)
+      favgroup.creator.promote_to!(User::Levels::MEMBER, create(:moderator_user))
+
+      assert_equal(User::Levels::MEMBER, favgroup.creator.reload.level)
+      assert_equal(false, favgroup.reload.is_public)
+    end
+
     should "allow former Gold users to edit favgroups that are already private" do
       favgroup = create(:private_favorite_group)
       favgroup.creator.update!(level: User::Levels::MEMBER)
@@ -197,5 +205,13 @@ class FavoriteGroupTest < ActiveSupport::TestCase
     subject { build(:favorite_group) }
 
     should_not allow_value(FavoriteGroup::MAX_POST_COUNT.succ.times.to_a).for(:post_ids)
+    should allow_value([]).for(:post_ids)
+    should_not allow_value(["1abc"]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value(["10.0"]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value([10.5]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value([""]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value([nil]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value([true]).for(:post_ids).with_message("must only contain post IDs")
+    should_not allow_value([[1]]).for(:post_ids).with_message("must only contain post IDs")
   end
 end
