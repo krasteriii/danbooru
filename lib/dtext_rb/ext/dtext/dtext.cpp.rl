@@ -268,10 +268,10 @@ subdomain = (utf8char | alnum | [_\-])+;
 domain = subdomain ('.' subdomain)+;
 port = ':' [0-9]+;
 
-url_boundary_char = ["':;,.?] | utf8_boundary_char;
+url_boundary_char = ["':;,.?[] | utf8_boundary_char;
 url_char = char - space - eos - utf8_boundary_char;
 path = '/' (url_char - [?#<>[\]])*;
-query = '?' (url_char - [#])*;
+query = '?' ((url_char - [#])* -- '[/'); # Stop at closing tags, like `[b]https://example.com/?a=1[/b]`.
 fragment = '#' (url_char - [#<>[\]])*;
 
 email_address = [a-zA-Z0-9+_.\-]+ '@' domain;
@@ -333,15 +333,20 @@ tag_request_embed = '[' ('ta' | 'ti' | 'bur') >mark_b1 %mark_b2 ':' id ']';
 # !post #1234: This is a caption.
 # * !post #1: This is the first image in a media gallery.
 # * !post #2: This is the second image in a media gallery.
-media_embed = '* '? >mark_d1 %mark_d2 ('!' >mark_c1 >mark_c2 ('post' | 'asset') >mark_b1 %mark_b2 ' #' id (':' ws+ ((nonspace nonnewline*) >mark_c1 %mark_c2))? ws* eol) when media_embeds_enabled;
+#
+# `captioned_media_embed` and `list_item` stop at the first character of the text. The inline scanner parses the rest, so
+# matching the whole line here would make the parser read it twice, or many times when there are several blocks on it.
+media_embed_id = '* '? >mark_d1 %mark_d2 ('!' ('post' | 'asset') >mark_b1 %mark_b2 ' #' id) when media_embeds_enabled;
+media_embed = media_embed_id ws* eol;
+captioned_media_embed = media_embed_id ':' ws+ nonspace;
 
 header_id = (alnum | [_/#!:&\-])+; # XXX '/', '#', '!', ':', and '&' are grandfathered in for old wiki versions.
 header = 'h'i [123456] >mark_a1 %mark_a2 '.' >mark_b1 >mark_b2 ws*;
 header_with_id = 'h'i [123456] >mark_a1 %mark_a2 '#' header_id >mark_b1 %mark_b2 '.' ws*;
-aliased_expand = (('[expand'i (ws* '=' ws* | ws+) ((nonnewline - ']')* >mark_a1 %mark_a2) ']')
-               | ('<expand'i (ws* '=' ws* | ws+) ((nonnewline - '>')* >mark_a1 %mark_a2) '>')) when below_max_depth;
+aliased_expand = (('[expand'i (ws* '=' ws* | ws+) (nonnewline - [\[\]])* >mark_a1 %mark_a2 ']')
+               | ('<expand'i (ws* '=' ws* | ws+) (nonnewline - [<>])* >mark_a1 %mark_a2 '>')) when below_max_depth;
 
-list_item = '*'+ >mark_e1 %mark_e2 ws+ nonnewline+ >mark_f1 %mark_f2;
+list_item = '*'+ >mark_e1 %mark_e2 ws+ nonnewline;
 
 hr = ws* ('[hr]'i | '<hr>'i) ws* eol+;
 
@@ -599,7 +604,7 @@ inline := |*
   # these are block level elements that should kick us out of the inline
   # scanner
 
-  newline (code_fence | open_code | open_code_lang | open_nodtext | open_table | open_expand | aliased_expand | hr | header | header_with_id | tag_request_embed | media_embed) => {
+  newline (code_fence | open_code | open_code_lang | open_nodtext | open_table | open_expand | aliased_expand | hr | header | header_with_id | tag_request_embed | media_embed | captioned_media_embed) => {
     dstack_close_leaf_blocks();
     fexec ts;
     fret;
@@ -896,18 +901,17 @@ main := |*
   };
 
   media_embed => {
-    const std::string_view caption = { c1, c2 };
-    const std::string_view prefix = { d1, d2 };
+    append_media_embed({ b1, b2 }, { a1, a2 }, d1 != d2);
+    dstack_close_element(BLOCK_MEDIA_EMBED, "</media-embed>");
 
-    append_media_embed({ b1, b2 }, { a1, a2 }, caption, !prefix.empty());
+    // don't swallow final newline
+    fexec te - 1;
+  };
 
-    if (!caption.empty()) {
-      fexec caption.begin();
-      fcall inline;
-    } else {
-      // don't swallow final newline
-      fexec te - 1;
-    }
+  captioned_media_embed => {
+    append_media_embed({ b1, b2 }, { a1, a2 }, d1 != d2);
+    fexec te - 1; // go back to the first character of the caption
+    fcall inline;
   };
 
   ws* emoji ws* eol+ => {
@@ -922,7 +926,7 @@ main := |*
 
   list_item => {
     dstack_open_list(e2 - e1);
-    fexec f1;
+    fexec te - 1; // go back to the first character of the text
     fcall inline;
   };
 
@@ -1176,9 +1180,12 @@ void StateMachine::append_internal_url(const DText::URL& url) {
         return append_id_link("wiki", "wiki-page", "/wiki_pages/", id);
       }
     } else if (controller == "wiki_pages" && fragment.empty()) {
-      // https://danbooru.donmai.us/wiki_pages/tag_group%3Aposture
+      // https://danbooru.donmai.us/wiki_pages/tag_group%3Aposture, but not
+      // https://danbooru.donmai.us/wiki_pages/show_or_new?title=touhou, https://danbooru.donmai.us/wiki_pages/new, or
+      // https://danbooru.donmai.us/wiki_pages/touhou.json
       auto name = uri_unescape(id);
-      if (is_valid_text(name)) {
+      bool has_format = id.ends_with(".json") || id.ends_with(".xml") || id.ends_with(".html");
+      if (name != "new" && name != "show_or_new" && !has_format && is_valid_text(name)) {
         return append_wiki_link({}, name, {}, name, {});
       }
     }
@@ -1377,7 +1384,7 @@ void StateMachine::append_tag_request_embed(const std::string_view type, const s
   append_block("</tag-request-embed>");
 }
 
-void StateMachine::append_media_embed(const std::string_view media_type, const std::string_view id, const std::string_view caption, bool media_gallery) {
+void StateMachine::append_media_embed(const std::string_view media_type, const std::string_view id, bool media_gallery) {
   if (!media_gallery) {
     dstack_close_leaf_blocks();
   }
@@ -1395,10 +1402,6 @@ void StateMachine::append_media_embed(const std::string_view media_type, const s
   append_block("\" data-id=\"");
   append_block(id);
   append_block("\">");
-
-  if (caption.empty()) {
-    dstack_close_element(BLOCK_MEDIA_EMBED, "</media-embed>");
-  }
 
   clear_matches();
 }
@@ -1614,16 +1617,25 @@ static bool is_mention_boundary(unsigned char c) {
   }
 }
 
-// Trim trailing unbalanced ')' characters from the URL.
+// Trim trailing unbalanced ')' and ']' characters from the URL.
 std::tuple<std::string_view, std::string_view> StateMachine::trim_url(const std::string_view url) {
   DTEXT_WORK(url.size());
   std::string_view trimmed = url;
   auto open_parens = std::count(url.begin(), url.end(), '(');
   auto close_parens = std::count(url.begin(), url.end(), ')');
+  auto open_brackets = std::count(url.begin(), url.end(), '[');
+  auto close_brackets = std::count(url.begin(), url.end(), ']');
 
-  while (!trimmed.empty() && trimmed.back() == ')' && close_parens > open_parens) {
+  while (!trimmed.empty()) {
+    if (trimmed.back() == ')' && close_parens > open_parens) {
+      close_parens--;
+    } else if (trimmed.back() == ']' && close_brackets > open_brackets) {
+      close_brackets--;
+    } else {
+      break;
+    }
+
     trimmed.remove_suffix(1);
-    close_parens--;
   }
 
   return { trimmed, { trimmed.end(), url.end() } };

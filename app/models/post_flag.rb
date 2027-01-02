@@ -10,6 +10,9 @@ class PostFlag < ApplicationRecord
 
   dtext_attribute :reason, inline: true # defines :dtext_reason
 
+  attribute :id, :id
+  attribute :post_id, :id
+
   belongs_to :creator, class_name: "User"
   belongs_to :post
 
@@ -54,9 +57,10 @@ class PostFlag < ApplicationRecord
 
     def search(params, current_user)
       q = search_attributes(params, current_user: current_user)
+      parsed = parse_search_params!(params, category: :string)
 
-      if params[:category]
-        q = q.category_matches(params[:category])
+      if parsed[:category]
+        q = q.category_matches(parsed[:category])
       end
 
       q.apply_default_order(params)

@@ -4,6 +4,7 @@ class FavoriteGroup < ApplicationRecord
   MAX_POST_COUNT = 10_000
   ORDER_LIMIT = 1_000
 
+  attribute :id, :id
   attribute :is_public, default: true
 
   belongs_to :creator, class_name: "User"
@@ -36,9 +37,10 @@ class FavoriteGroup < ApplicationRecord
 
     def search(params, current_user)
       q = search_attributes(params, current_user: current_user)
+      parsed = parse_search_params!(params, name_contains: :string)
 
-      if params[:name_contains].present?
-        q = q.name_contains(params[:name_contains])
+      if parsed[:name_contains]
+        q = q.name_contains(parsed[:name_contains])
       end
 
       case params[:order]

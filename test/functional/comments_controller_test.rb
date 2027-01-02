@@ -328,6 +328,11 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
           should respond_to_search(post_tags_match: "touhou").with { @mod_comment }
           should respond_to_search(creator_name: -> { @user.name }).with { @user_comment }
           should respond_to_search(creator: { level: User::Levels::MODERATOR }).with { @mod_comment }
+
+          should "return 422 for an empty list in a nested search" do
+            get comments_path(format: :json), params: { search: { post: { id: [], rating: "g" }}}, as: :json
+            assert_response 422
+          end
         end
       end
 
@@ -794,6 +799,20 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     end
 
     context "create action" do
+      should "return an error for a post ID that isn't a whole number" do
+        assert_no_difference("Comment.count") do
+          post_auth comments_path, @user, params: { comment: { post_id: "#{@post.id}abc", body: "abc" }}, as: :json
+          assert_response 422
+          assert_equal(["must exist"], response.parsed_body.dig("errors", "post"))
+
+          post_auth comments_path, @user, params: { comment: { post_id: @post.id + 0.5, body: "abc" }}, as: :json
+          assert_response 422
+
+          post_auth comments_path, @user, params: { comment: { post_id: true, body: "abc" }}, as: :json
+          assert_response 422
+        end
+      end
+
       should "return an error for a missing body" do
         assert_no_difference("Comment.count") do
           post_auth comments_path, @user, params: { comment: { post_id: @post.id }}, as: :json

@@ -651,7 +651,15 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         @user.update!(custom_style: "span { color: red; }")
         get_auth custom_style_users_path(format: "css"), @user
         assert_response :success
+        assert_equal("span { color: red; }", response.body.strip)
         assert_equal("max-age=#{10.years.to_i}, private", response.headers["Cache-Control"])
+      end
+
+      should "render nothing for users without custom CSS" do
+        get custom_style_users_path(format: "css")
+
+        assert_response :success
+        assert_equal("", response.body.strip)
       end
 
       should "let approvers without 2FA load their custom CSS" do
@@ -1167,7 +1175,7 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
         assert_redirected_to User.last
         assert_equal("xxx", User.last.name)
         assert_equal(User::Levels::MEMBER, User.last.level)
-        assert_equal(User.last, User.last.authenticate_password("xxxxxxx1"))
+        assert_equal(true, User.last.authenticate_password("xxxxxxx1"))
         assert_nil(User.last.email_address)
         assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))
         assert_no_enqueued_jobs
@@ -1190,7 +1198,7 @@ class UsersControllerTest < ActionDispatch::IntegrationTest
 
         assert_redirected_to User.last
         assert_equal("xxx", User.last.name)
-        assert_equal(User.last, User.last.authenticate_password("xxxxxxx1"))
+        assert_equal(true, User.last.authenticate_password("xxxxxxx1"))
         assert_equal("webmaster@danbooru.donmai.us", User.last.email_address.address)
         assert_equal(false, User.last.email_address.is_verified?)
         assert_equal(true, User.last.user_events.user_creation.exists?(login_session_id: User.last.login_sessions.last.login_id))

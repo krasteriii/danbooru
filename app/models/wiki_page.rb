@@ -7,6 +7,8 @@ class WikiPage < ApplicationRecord
   # Max wiki, external, forum, and embed links in a single wiki page. A few list wikis have over 1,500.
   MAX_LINKS = 2_500
 
+  attribute :id, :id
+
   before_save :add_rename_warnings
   after_save :create_version
 
@@ -67,12 +69,14 @@ class WikiPage < ApplicationRecord
     end
 
     def other_names_match(names)
-      if names.one? && names.sole.include?("*")
-        subquery = WikiPage.from("unnest(other_names) AS other_name").where_ilike(Arel.sql("other_name"), normalize_other_name(names.sole))
-        where(id: subquery)
-      else
-        other_names_include(names)
-      end
+      wildcards, names = names.partition { it.include?("*") }
+      return other_names_include(names) if wildcards.empty?
+
+      other_names = WikiPage.from("unnest(other_names) AS other_name")
+      matches = wildcards.map { other_names.where_ilike(Arel.sql("other_name"), normalize_other_name(it)) }.reduce(:or)
+
+      # Find the exact names in a subquery, because Postgres can't use the index for them directly inside the OR.
+      where(id: matches).or(where(id: other_names_include(names)))
     end
 
     def default_order
@@ -81,23 +85,23 @@ class WikiPage < ApplicationRecord
 
     def search(params, current_user)
       q = search_attributes(params, current_user: current_user)
-      parsed = parse_search_params!(params, title_or_body_matches: :string, other_names_match: [:string, { split: false }], embedded_post_id: :integer, embedded_media_asset_id: :integer, hide_deleted: :boolean, other_names_present: :boolean, has_embedded_media: :boolean)
+      parsed = parse_search_params!(params, title_or_body_matches: :string, title_normalize: :string, other_names_match: [:string, { split: false }], linked_to: :string, not_linked_to: :string, embedded_post_id: :integer, embedded_media_asset_id: :integer, hide_deleted: :boolean, other_names_present: :boolean, has_embedded_media: :boolean)
       q = q.where_text_matches([:title, :body], parsed[:title_or_body_matches])
 
-      if params[:title_normalize].present?
-        q = q.where_like(:title, normalize_title(params[:title_normalize]))
+      if parsed[:title_normalize]
+        q = q.where_like(:title, normalize_title(parsed[:title_normalize]))
       end
 
       if parsed[:other_names_match]
         q = q.other_names_match(parsed[:other_names_match])
       end
 
-      if params[:linked_to].present?
-        q = q.linked_to(params[:linked_to])
+      if parsed[:linked_to]
+        q = q.linked_to(parsed[:linked_to])
       end
 
-      if params[:not_linked_to].present?
-        q = q.not_linked_to(params[:not_linked_to])
+      if parsed[:not_linked_to]
+        q = q.not_linked_to(parsed[:not_linked_to])
       end
 
       if parsed[:embedded_post_id]

@@ -6,6 +6,9 @@ class Dmail < ApplicationRecord
 
   attr_accessor :disable_email_notifications
 
+  attribute :id, :id
+  attribute :to_id, :id
+
   # defines :dtext_body
   dtext_attribute :body, media_embeds: { max_embeds: 5, max_tag_request_embeds: DText::MAX_TAG_REQUEST_EMBEDS, max_large_emojis: 5, max_small_emojis: 100, max_video_size: 1.megabyte, sfw_only: true }
 
@@ -15,8 +18,6 @@ class Dmail < ApplicationRecord
   validates :body, visible_string: true, length: { maximum: 50_000 }, if: -> { new_record? || body_changed? }
   validates :body, dtext: { max_links: MAX_LINKS, unless: :is_automated? }, if: :body_changed?
   validates :is_read, :is_deleted, boolean: true
-
-  validates :to_id, numericality: { only_integer: true, allow_nil: true }, if: :to_id_changed?
 
   belongs_to :owner, class_name: "User"
   belongs_to :to, class_name: "User"
@@ -102,14 +103,16 @@ class Dmail < ApplicationRecord
         active.sent
       when "deleted"
         deleted
-      else
+      when "all", nil
         all
+      else
+        none
       end
     end
 
     def search(params, current_user)
       q = search_attributes(params, current_user: current_user)
-      parsed = parse_search_params!(params, message_matches: :string, folder: :string)
+      parsed = parse_search_params!(params, message_matches: :string, folder: :enum)
       q = q.where_text_matches([:title, :body], parsed[:message_matches])
 
       q = q.folder_matches(parsed[:folder])
